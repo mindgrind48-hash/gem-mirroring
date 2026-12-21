@@ -9,31 +9,132 @@ on:
     paths:
       - "ios/**"
       - ".github/workflows/ci-ios.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-ios-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test-ios:
-    runs-on: macos-15
+    name: Build and Test iOS (Simulator)
+    runs-on: xcode-27
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run Swift Package protocol tests
-        working-directory: ios/Shared
-        run: swift test --enable-test-discovery
+      - name: Inspect macOS runner and Xcode toolchain
+        run: |
+          set -euo pipefail
+          echo "Host architecture: $(uname -m)"
+          sw_vers
+          xcode-select -p
+          xcodebuild -version
+          xcodebuild -showsdks
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
 
-      - name: Generate Xcode project
-        working-directory: ios
-        run: xcodegen generate
+      - name: Run Swift Package protocol unit tests
+        working-directory: ios/Shared
+        run: |
+          set -euo pipefail
+          swift test
 
-      - name: Build iOS targets (unsigned CI check)
+      - name: Generate Xcode project with XcodeGen
         working-directory: ios
         run: |
-          xcodebuild build \
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+
+      - name: Select an available iPhone Simulator
+        id: select-simulator
+        run: |
+          set -euo pipefail
+          SIM_INFO="$(python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          import sys
+
+          raw = subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "--json"],
+              text=True,
+          )
+          data = json.loads(raw)
+          ios_runtimes = []
+          for runtime_id, devices in data.get("devices", {}).items():
+              match = re.search(r"SimRuntime\\.iOS-(\\d+)-(\\d+)(?:-(\\d+))?$", runtime_id)
+              if not match:
+                  continue
+              version = tuple(int(part) for part in match.groups() if part is not None)
+              iphones = [
+                  device for device in devices
+                  if device.get("isAvailable") and "iPhone" in device.get("name", "")
+              ]
+              if iphones:
+                  ios_runtimes.append((version, runtime_id, iphones))
+
+          if not ios_runtimes:
+              print("ERROR: No available iPhone Simulator runtime found.", file=sys.stderr)
+              sys.exit(1)
+
+          ios_runtimes.sort(key=lambda item: item[0], reverse=True)
+          _, runtime_id, iphones = ios_runtimes[0]
+          preferred = next(
+              (device for device in iphones
+               if "Pro" not in device["name"] and "Air" not in device["name"]),
+              iphones[0],
+          )
+          udid = preferred["udid"]
+          name = preferred["name"]
+          print(f"{udid}|{name}|{runtime_id}")
+          PY
+          )"
+
+          SIM_UDID="${SIM_INFO%%|*}"
+          REST="${SIM_INFO#*|}"
+          SIM_NAME="${REST%%|*}"
+          SIM_RUNTIME="${REST#*|}"
+
+          echo "Selected Simulator: ${SIM_NAME} (${SIM_UDID}) on ${SIM_RUNTIME}"
+          echo "udid=${SIM_UDID}" >> "$GITHUB_OUTPUT"
+          echo "name=${SIM_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build iOS Simulator targets (unsigned)
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild build-for-testing \
             -project GemMirroring.xcodeproj \
             -scheme GemMirroring \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination "platform=iOS Simulator,id=${{ steps.select-simulator.outputs.udid }}" \
             -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Run XCTest on iPhone Simulator
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild test-without-building \
+            -project GemMirroring.xcodeproj \
+            -scheme GemMirroring \
+            -destination "platform=iOS Simulator,id=${{ steps.select-simulator.outputs.udid }}" \
+            -configuration Debug \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
