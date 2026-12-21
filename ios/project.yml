@@ -24,9 +24,13 @@ targets:
     info:
       path: GemMirroring/Info.plist
     entitlements:
-      path: GemMirroring/GemMirroring.entitlements    dependencies:
+      path: GemMirroring/GemMirroring.entitlements
+    dependencies:
       - package: GemMirroringProtocol
       - target: BroadcastUploadExtension
+    scheme:
+      testTargets:
+        - GemMirroringTests
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app
@@ -52,7 +56,12 @@ targets:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - path: Shared/Tests/GemMirroringProtocolTests
+      - path: Tests
     dependencies:
       - target: GemMirroring
       - package: GemMirroringProtocol
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
