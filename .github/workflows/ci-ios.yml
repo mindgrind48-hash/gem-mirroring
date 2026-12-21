@@ -73,7 +73,7 @@ jobs:
           data = json.loads(raw)
           ios_runtimes = []
           for runtime_id, devices in data.get("devices", {}).items():
-              match = re.search(r"SimRuntime\\.iOS-(\\d+)-(\\d+)(?:-(\\d+))?$", runtime_id)
+              match = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$", runtime_id)
               if not match:
                   continue
               version = tuple(int(part) for part in match.groups() if part is not None)
