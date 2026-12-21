@@ -21,7 +21,7 @@ let package = Package(
         .testTarget(
             name: "GemMirroringProtocolTests",
             dependencies: ["GemMirroringProtocol"],
-            path: "../Tests"
+            path: "Tests/GemMirroringProtocolTests"
         )
     ]
 )

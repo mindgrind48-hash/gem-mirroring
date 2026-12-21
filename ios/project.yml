@@ -52,7 +52,7 @@ targets:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - path: Tests
+      - path: Shared/Tests/GemMirroringProtocolTests
     dependencies:
       - target: GemMirroring
       - package: GemMirroringProtocol
