@@ -124,6 +124,35 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
+      - name: Verify embedded Broadcast Upload Extension metadata
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Debug-iphonesimulator/GemMirroring.app"
+          EXT_PATH="$APP_PATH/PlugIns/BroadcastUploadExtension.appex"
+          APP_PLIST="$APP_PATH/Info.plist"
+          EXT_PLIST="$EXT_PATH/Info.plist"
+
+          test -d "$APP_PATH" || { echo "ERROR: app product missing: $APP_PATH"; exit 1; }
+          test -d "$EXT_PATH" || { echo "ERROR: extension is not embedded at $EXT_PATH"; find "$APP_PATH" -maxdepth 4 -print; exit 1; }
+          test -f "$APP_PLIST" && test -f "$EXT_PLIST"
+          plutil -lint "$APP_PLIST" "$EXT_PLIST"
+
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$EXT_PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPrincipalClass' "$EXT_PLIST"
+
+          APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST")"
+          EXT_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PLIST")"
+          EXT_TYPE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$EXT_PLIST")"
+          EXT_POINT="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST")"
+          test "$APP_ID" = "com.gemmirroring.app"
+          test "$EXT_ID" = "com.gemmirroring.app.BroadcastUploadExtension"
+          test "$EXT_TYPE" = "XPC!"
+          test "$EXT_POINT" = "com.apple.broadcast-services-upload"
+
       - name: Run XCTest on iPhone Simulator
         working-directory: ios
         run: |
