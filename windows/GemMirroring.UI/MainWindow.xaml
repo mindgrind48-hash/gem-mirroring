@@ -1,0 +1,34 @@
+<Window
+    x:Class="GemMirroring.UI.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Gem Mirroring — Milestone 1 Foundation">
+    <Grid Padding="32" RowSpacing="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <TextBlock
+            Grid.Row="0"
+            Text="Gem Mirroring"
+            Style="{StaticResource TitleLargeTextBlockStyle}" />
+
+        <TextBlock
+            Grid.Row="1"
+            x:Name="ProtocolSummaryText"
+            Style="{StaticResource BodyStrongTextBlockStyle}" />
+
+        <StackPanel Grid.Row="2" Spacing="8">
+            <TextBlock Text="Milestone 1 Foundation Build — Honest Module Status:" Style="{StaticResource SubtitleTextBlockStyle}" />
+            <TextBlock Text="• GEMM v1 Binary Framing &amp; Schemas: Implemented" />
+            <TextBlock Text="• Windows Native D3D11 / NVDEC Receiver: Pending Milestone 2" />
+            <TextBlock Text="• iOS Capture Pipeline (ScreenCaptureKit / ReplayKit): Pending Milestone 3" />
+            <TextBlock Text="• USB usbmuxd &amp; Wi-Fi Hybrid Transport: Pending Milestone 4" />
+            <TextBlock Text="• RTX 5070 NVENC Recorder &amp; WASAPI Audio Mixer: Pending Milestone 5" />
+            <TextBlock Text="• Windows 11 Media Foundation Virtual Camera: Pending Milestone 6" />
+            <TextBlock Text="• Phone Camera Studio: Pending Milestone 7" />
+        </StackPanel>
+    </Grid>
+</Window>

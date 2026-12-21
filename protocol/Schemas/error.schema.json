@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mindgrind48-hash/gem-mirroring/protocol/Schemas/error.schema.json",
+  "title": "GEMM v1 Protocol Error Payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "severity", "message", "recoverable"],
+  "properties": {
+    "code": {
+      "type": "string",
+      "enum": [
+        "UNSUPPORTED_PROTOCOL_VERSION",
+        "INVALID_PACKET_HEADER",
+        "PAYLOAD_TOO_LARGE",
+        "AUTH_REQUIRED",
+        "AUTH_FAILED",
+        "PAIRING_REJECTED",
+        "CAPABILITY_UNSUPPORTED",
+        "CAPTURE_PERMISSION_DENIED",
+        "CAPTURE_INTERRUPTED_BACKGROUND",
+        "ENCODER_INIT_FAILED",
+        "DECODER_INIT_FAILED",
+        "TRANSPORT_DISCONNECTED",
+        "TRANSPORT_SWITCH_FAILED",
+        "QUEUE_OVERFLOW_DROP",
+        "INTERNAL_ERROR"
+      ]
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["warning", "error", "fatal"]
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "recoverable": {
+      "type": "boolean"
+    },
+    "details": {
+      "type": "object"
+    }
+  }
+}

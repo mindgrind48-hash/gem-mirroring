@@ -1,0 +1,44 @@
+# macOS / Xcode
+.DS_Store
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+*.ipa
+*.dSYM.zip
+*.dSYM
+ios/Shared/.build/
+ios/Shared/.swiftpm/
+
+# Windows / Visual Studio / .NET / CMake
+.vs/
+bin/
+obj/
+out/
+x64/
+x86/
+ARM64/
+*.user
+*.suo
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+*.msix
+*.appx
+windows/GemMirroring.Native/build/
+windows/GemMirroring.VirtualCam/build/
+TestResults/
+*.trx
+
+# Logs & local secrets
+*.log
+*.p12
+*.mobileprovision
+*.cer
+*.key
+*.pem
+.env

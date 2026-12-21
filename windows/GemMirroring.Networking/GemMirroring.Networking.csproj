@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>GemMirroring.Networking</RootNamespace>
+    <AssemblyName>GemMirroring.Networking</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\GemMirroring.Core\GemMirroring.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,42 @@
+name: CI - Protocol Schemas
+
+on:
+  push:
+    paths:
+      - "protocol/**"
+      - ".github/workflows/ci-protocol.yml"
+  pull_request:
+    paths:
+      - "protocol/**"
+      - ".github/workflows/ci-protocol.yml"
+
+jobs:
+  validate-schemas:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install jsonschema validator
+        run: python -m pip install --upgrade pip jsonschema
+
+      - name: Validate GEMM v1 JSON Schemas
+        run: |
+          python - <<'EOF'
+          import glob
+          import json
+          from jsonschema import Draft202012Validator
+
+          schema_files = sorted(glob.glob("protocol/Schemas/*.schema.json"))
+          assert schema_files, "No schema files found"
+          for path in schema_files:
+              with open(path, "r", encoding="utf-8") as f:
+                  schema = json.load(f)
+              Draft202012Validator.check_schema(schema)
+              print(f"OK: {path}")
+          EOF

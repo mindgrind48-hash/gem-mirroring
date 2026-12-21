@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mindgrind48-hash/gem-mirroring/protocol/Schemas/capabilities.schema.json",
+  "title": "GEMM v1 Device Capabilities",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "deviceModel",
+    "osVersion",
+    "screenCaptureEngines",
+    "supportedVideoCodecs",
+    "supportedAudioCodecs",
+    "supportedTransports",
+    "cameras"
+  ],
+  "properties": {
+    "deviceModel": { "type": "string", "minLength": 1 },
+    "osVersion": { "type": "string", "minLength": 1 },
+    "screenCaptureEngines": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["screencapturekit", "replaykit_extension"] },
+      "uniqueItems": true
+    },
+    "reportedScreenBounds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["widthPixels", "heightPixels", "maxDisplayRefreshHz"],
+      "properties": {
+        "widthPixels": { "type": "integer", "minimum": 1 },
+        "heightPixels": { "type": "integer", "minimum": 1 },
+        "maxDisplayRefreshHz": { "type": "integer", "minimum": 30, "maximum": 240 }
+      }
+    },
+    "supportedVideoCodecs": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["h264", "hevc"] },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "supportedAudioCodecs": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["opus", "aac_lc"] },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "supportedTransports": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["usb_tcp", "wifi_tcp", "wifi_udp"] },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "supportsDualAudioTracks": { "type": "boolean" },
+    "cameras": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "position", "lens", "formats"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "position": { "type": "string", "enum": ["front", "rear"] },
+          "lens": { "type": "string", "enum": ["ultra_wide", "wide", "telephoto", "true_depth"] },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["width", "height", "maxFps"],
+              "properties": {
+                "width": { "type": "integer", "minimum": 320 },
+                "height": { "type": "integer", "minimum": 240 },
+                "maxFps": { "type": "number", "minimum": 15, "maximum": 240 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

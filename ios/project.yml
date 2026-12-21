@@ -1,0 +1,58 @@
+name: GemMirroring
+options:
+  bundleIdPrefix: com.gemmirroring
+  deploymentTarget:
+    iOS: "17.0"
+
+packages:
+  GemMirroringProtocol:
+    path: Shared
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  GemMirroring:
+    type: application
+    platform: iOS
+    sources:
+      - path: GemMirroring
+      - path: PhoneCameraStudio
+    info:
+      path: GemMirroring/Info.plist
+    entitlements:
+      path: GemMirroring/GemMirroring.entitlements    dependencies:
+      - package: GemMirroringProtocol
+      - target: BroadcastUploadExtension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+  BroadcastUploadExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: BroadcastUploadExtension
+    info:
+      path: BroadcastUploadExtension/Info.plist
+    entitlements:
+      path: BroadcastUploadExtension/BroadcastUploadExtension.entitlements
+    dependencies:
+      - package: GemMirroringProtocol
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app.BroadcastUploadExtension
+        TARGETED_DEVICE_FAMILY: "1,2"
+
+  GemMirroringTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: GemMirroring
+      - package: GemMirroringProtocol
