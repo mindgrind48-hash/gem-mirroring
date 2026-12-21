@@ -15,7 +15,7 @@
 | Repository Scaffold & Isolation from Gem Camera | YES | N/A | N/A | N/A | NOT RUN | NOT RUN |
 | `GEMM v1` Protocol Spec & 4 JSON Schemas | YES | N/A | PENDING CI (`ci-protocol.yml`) | N/A | NOT RUN | NOT RUN |
 | Swift `GemmPacketHeader` & Control Models (`ios/Shared`) | YES | PENDING CI (`ci-ios.yml`) | PENDING CI (`swift test`) | N/A | N/A | NOT RUN |
-| iOS `project.yml`, App & Extension Entry Scaffolds | YES | PENDING CI (`ci-ios.yml`) | N/A | NOT STARTED | N/A | NOT RUN |
+| iOS `project.yml`, App & Extension Entry Scaffolds | YES | PENDING CI (`ci-ios.yml`) | PENDING CI (`xcodebuild test`) | NOT STARTED | N/A | NOT RUN |
 | C# `GemmPacketHeader` & Control Models (`GemMirroring.Core`) | YES | PENDING CI (`ci-windows.yml`) | PENDING CI (`dotnet test`) | N/A | NOT RUN | N/A |
 | C# Transport Contracts & WinUI 3 Shell Scaffold | YES | PENDING CI (`ci-windows.yml`) | N/A | NOT STARTED | NOT RUN | N/A |
 | C++20 `gemm_packet.hpp` & Native Engine Scaffold | YES | PENDING CI (`ci-windows.yml`) | PENDING CI (`ctest` / GoogleTest) | N/A | NOT RUN | N/A |
@@ -28,6 +28,5 @@
 | Multi-Device & Glass-to-Glass Latency Audit (M8) | NOT STARTED | NOT STARTED | NOT STARTED | NOT STARTED | NOT STARTED | NOT STARTED |
 
 ## Required Verification Steps After Committing Milestone 1
-1. Push Milestone 1 files to `https://github.com/mindgrind48-hash/gem-mirroring`.
-2. Confirm GitHub Actions workflows `CI - Protocol Schemas`, `CI - Windows`, and `CI - iOS` all pass green.
-3. Update this table with exact commit SHA, CI run URLs, and compiler/test output logs before proceeding to Milestone 2.
+1. Confirm GitHub Actions workflows `CI - Protocol Schemas`, `CI - Windows`, and `CI - iOS` all pass green.
+2. Update this table with exact commit SHA, CI run URLs, and compiler/test output logs before proceeding to Milestone 2.
