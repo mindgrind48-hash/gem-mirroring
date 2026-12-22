@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import Network
+import CoreGraphics
 import CoreImage
 import CoreMedia
 import CoreVideo
@@ -65,8 +66,8 @@ final class ScreenMirrorSession: NSObject, ObservableObject, @preconcurrency SCC
         switch state {
         case .ready:
             guard picker.isAvailable else {
-                status = "Screen capture is unavailable on this device or is restricted by iOS."
                 stop()
+                status = "Screen capture is unavailable on this device or is restricted by iOS."
                 return
             }
             status = "PC connected. Approve Entire Screen in Apple's sharing picker."
@@ -74,8 +75,8 @@ final class ScreenMirrorSession: NSObject, ObservableObject, @preconcurrency SCC
         case .waiting(let error):
             status = "Waiting for Windows receiver: \(error.localizedDescription)"
         case .failed(let error):
-            status = "PC connection failed: \(error.localizedDescription)"
             stop()
+            status = "PC connection failed: \(error.localizedDescription)"
         case .cancelled:
             if stream == nil {
                 status = "Disconnected."

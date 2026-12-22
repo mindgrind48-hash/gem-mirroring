@@ -85,7 +85,7 @@ jobs:
           xcodebuild test \
             -project GemMirroring.xcodeproj \
             -scheme GemMirroring \
-            -destination "platform=iOS Simulator,id=\${{ steps.simulator.outputs.udid }}" \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
             -configuration Debug \
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/GemMirroringTests.xcresult \
