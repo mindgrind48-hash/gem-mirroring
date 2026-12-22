@@ -1,6 +1,6 @@
 Gem Mirroring / ScreenShare Receiver — Windows 11 x64
 
-1. Extract the entire ZIP into one folder. Keep all DLLs and iproxy.exe beside ScreenShareReceiver.exe.
+1. Extract the entire Windows ZIP into one folder. Keep all DLLs and iproxy.exe beside ScreenShareReceiver.exe.
 2. Run ScreenShareReceiver.exe.
 3. Allow it through Windows Firewall on a Private network. The receiver listens on TCP port 5005.
 4. For Wi-Fi, keep the iPhone and PC on the same LAN. PC Ethernet + iPhone Wi-Fi works when both are on the same router.
@@ -14,8 +14,8 @@ Receiver menus:
 - Quality: requested 30/60/120 FPS caps and 8/20/40 Mbps bitrate presets.
 - Resolution: choose maximum dimensions; native dimensions are used when no limit is selected.
 - Codec: prefer H.264 or HEVC.
-- Audio: mute/unmute mirrored app audio.
-- Help: keyboard shortcuts and OBS setup.
+- Audio: mute/unmute ReplayKit app audio received over TCP.
+- Help: keyboard shortcuts, Bluetooth HID control and OBS setup.
 
 Keyboard controls:
 - F11 or Enter: fullscreen
@@ -28,7 +28,7 @@ Keyboard controls:
 - T: always on top
 - F9: start/stop recording
 - H: hide/show the menu bar
-- Escape: leave fullscreen
+- Escape: leave fullscreen or pause Bluetooth HID input while input mode is active
 
 The title displays dimensions, codec, decoder mode, measured frame rate, bitrate, decode time, network estimate and dropped frames. Requested FPS/bitrate/resolution settings are not proof of delivered output quality.
 
@@ -39,9 +39,21 @@ USB/hybrid mode:
 - If iproxy cannot start, use Wi-Fi mirroring.
 
 Phone app audio:
-- ReplayKit app audio is sent as PCM S16LE and played through the default Windows output using WASAPI.
+- ReplayKit app audio is sent as PCM S16LE / Float32 frames over the video TCP session and played through the default Windows output using WASAPI.
 - Microphone forwarding is not included.
-- The Windows implementation compiles; the updated iOS sender has not passed its current CI build yet, and physical audio/video sync is unverified.
+- The Windows implementation compiles; the advanced iOS sender build and physical audio/video sync are still unverified.
+
+Bluetooth HID keyboard/mouse control:
+1. Confirm your PC Bluetooth adapter supports Windows BLE peripheral role (Help → Check Bluetooth iPhone-control support).
+2. In ScreenShare, select Help → Start / Stop iPhone keyboard and mouse control.
+3. On the iPhone, open Settings → Bluetooth and pair with the Windows PC when it appears.
+4. Click the ScreenShare receiver window. Use the mouse and keyboard as a standard Bluetooth HID device.
+5. Press Escape in the receiver window to pause input, or select the Help command again to stop/disable the HID service.
+
+Notes:
+- BLE peripheral mode is not supported by every desktop adapter. A compatible BLE adapter may be needed.
+- The HID GATT service is encrypted and depends on normal OS Bluetooth pairing.
+- The implementation compiled on CI but has not yet been physically paired/tested with the target iPhone. It provides keyboard/mouse events, not arbitrary touch injection or all game-specific input mappings.
 
 Multi-device:
 - Up to two phone connections are handed off to separate receiver processes/windows, each with independent decode, audio and recording state.
@@ -53,11 +65,8 @@ Mirrored-screen webcam workflow:
 - A native Gem Mirroring Media Foundation virtual-camera driver is not implemented.
 
 Not implemented yet:
-- Bluetooth HID mouse/keyboard control of iOS.
+- Dedicated Bluetooth Audio transport route separate from ReplayKit TCP app-audio.
+- Native Gem Mirroring Media Foundation virtual-camera driver.
 - Android sender / Android wired gaming controls.
 - macOS receiver.
-- Native Gem Mirroring virtual-camera driver.
-- Pairing/encryption; use only a trusted private network.
-
-
-iPhone mouse/keyboard control: open Help → Check Bluetooth iPhone-control support to see whether this PC's default adapter reports BLE peripheral-role support. This check does not enable remote control yet; the HID-over-GATT keyboard/mouse profile and iPhone pairing workflow remain under development. On some desktops, the Bluetooth adapter may not support peripheral role.
+- Pairing/encryption for the Wi-Fi/USB video transport; use only a trusted private network.
