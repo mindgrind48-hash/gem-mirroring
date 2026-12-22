@@ -11,6 +11,9 @@
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
 #include <windns.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Devices.Bluetooth.h>
+#include <winrt/base.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <ks.h>
@@ -62,6 +65,7 @@ static std::mutex gWorkerM;
 static std::vector<HANDLE> gSessionWorkers;
 static HANDLE gUsbWorkerProcess = nullptr;
 static std::atomic<bool> gUsbSessionActive{false};
+static std::atomic<int> gBlePeripheralSupported{-1};
 static std::mutex gAudioM;
 static std::deque<std::vector<uint8_t>> gAudioQueue;
 static std::atomic<int> gAudioSampleRate{48000};
@@ -696,6 +700,27 @@ static void handleConnection(SOCKET s, const char* transport) {
   sConnected = 0; closesocket(s);
 }
 
+static void bluetoothCapabilityThread() {
+  try {
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    const auto adapter = winrt::Windows::Devices::Bluetooth::BluetoothAdapter::GetDefaultAsync().get();
+    const bool supported = adapter && adapter.IsPeripheralRoleSupported();
+    gBlePeripheralSupported = supported ? 1 : 0;
+    setStatus(supported
+      ? "Bluetooth: BLE peripheral mode supported. iPhone HID control is not enabled yet."
+      : "Bluetooth: peripheral mode unavailable on this adapter. Wi-Fi/USB mirroring remains available.");
+    winrt::uninit_apartment();
+  } catch (const winrt::hresult_error&) {
+    gBlePeripheralSupported = 0;
+    setStatus("Bluetooth capability check failed; iPhone HID control is unavailable.");
+    try { winrt::uninit_apartment(); } catch (...) {}
+  } catch (...) {
+    gBlePeripheralSupported = 0;
+    setStatus("Bluetooth capability check failed; iPhone HID control is unavailable.");
+    try { winrt::uninit_apartment(); } catch (...) {}
+  }
+}
+
 static void pruneSessionWorkersLocked() {
   for (auto it = gSessionWorkers.begin(); it != gSessionWorkers.end();) {
     HANDLE process = *it;
@@ -1114,7 +1139,8 @@ enum : UINT {
   IDM_RES_4K,
   IDM_HELP_SHORTCUTS,
   IDM_HELP_OBS,
-  IDM_AUDIO_MUTE
+  IDM_AUDIO_MUTE,
+  IDM_CONTROL_BLE_STATUS
 };
 
 static HMENU gMainMenu = nullptr;
@@ -1168,6 +1194,7 @@ static HMENU buildMainMenu() {
 
   HMENU help = CreatePopupMenu();
   AppendMenuW(help, MF_STRING, IDM_HELP_SHORTCUTS, L"Keyboard shortcuts");
+  AppendMenuW(help, MF_STRING, IDM_CONTROL_BLE_STATUS, L"Check Bluetooth iPhone-control support");
   AppendMenuW(help, MF_STRING, IDM_HELP_OBS, L"Use mirrored screen in OBS / Zoom / Discord");
   AppendMenuW(root, MF_POPUP, (UINT_PTR)help, L"&Help");
   return root;
@@ -1229,6 +1256,16 @@ static void handleMenuCommand(HWND h, UINT command) {
       gAudioMuted = !gAudioMuted.load();
       CheckMenuItem(GetSubMenu(gMainMenu, 3), IDM_AUDIO_MUTE, MF_BYCOMMAND | (gAudioMuted ? MF_CHECKED : MF_UNCHECKED));
       break;
+    case IDM_CONTROL_BLE_STATUS: {
+      const int support = gBlePeripheralSupported.load();
+      const wchar_t* message = support > 0
+        ? L"This PC's Bluetooth adapter reports BLE peripheral-role support. The HID keyboard/mouse service is not enabled in this build yet. iPhone control needs the HID-over-GATT pairing implementation and a physical-device test."
+        : support == 0
+          ? L"This PC's default Bluetooth adapter does not report BLE peripheral-role support. DouWan's iPhone mouse/keyboard control requires Windows Bluetooth peripheral mode. A compatible BLE adapter may be needed."
+          : L"Bluetooth capability detection is still running or could not query the adapter. Check that Bluetooth is enabled and Windows has a supported adapter.";
+      MessageBoxW(h, message, L"Bluetooth iPhone control compatibility", MB_OK | MB_ICONINFORMATION);
+      break;
+    }
     case IDM_HELP_OBS:
       MessageBoxW(h,
         L"Use the mirrored PHONE SCREEN as a virtual camera through OBS (this is not phone-camera capture):\\n\\n"
@@ -1338,10 +1375,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR commandLine, int) {
     session.join(); at.join(); dt.join();
     WSACleanup();
   } else {
-    std::thread nt(netThread), ut(usbThread);
+    std::thread bt(bluetoothCapabilityThread), nt(netThread), ut(usbThread);
     while (GetMessage(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessage(&msg); }
     gQuit = true; gQcv.notify_all();
-    nt.join(); ut.join();
+    nt.join(); ut.join(); bt.join();
     if (gIproxyProcess) {
       TerminateProcess(gIproxyProcess, 0);
       CloseHandle(gIproxyProcess);
