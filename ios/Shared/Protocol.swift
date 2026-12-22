@@ -4,6 +4,7 @@ import Foundation
 enum MsgType: UInt8 {
     case hello = 0x01, helloAck = 0x02
     case videoConfig = 0x10, videoFrame = 0x11
+    case audioConfig = 0x20, audioFrame = 0x21
     case ping = 0x30, pong = 0x31
     case requestKeyframe = 0x50
     case bye = 0x7F
