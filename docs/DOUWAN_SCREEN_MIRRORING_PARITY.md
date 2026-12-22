@@ -27,7 +27,7 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 | H.265/HEVC mirroring | Implemented in sender/receiver; Windows Codec menu can prefer HEVC | Negotiate capability and test on the target iPhone and Windows decoder. The reference changelog says HEVC wireless support was added for newer devices. |
 | Resolution controls (native / 1080p / 1440p / 2K / 4K where genuinely possible) | Windows Resolution menu sends maximum dimensions; iOS VideoToolbox pixel-transfer downscales with aspect ratio preserved and no upscaling. iOS build passed at the downscale-code commit. | Verify actual dimensions/quality on target device; 4K is a cap and the phone source may be smaller. |
 | Frame-rate controls (30 / 60 / 120 where supported) | Windows Quality menu negotiates 30/60/120 FPS caps with the iPhone encoder | Verify delivered FPS on hardware; 120 is a requested cap only and depends on what ReplayKit actually supplies. |
-| Low-latency mode | Partially implemented | Bound queues, avoid B-frame reordering, negotiate 8/20/40 Mbps bitrate, expose metrics and frame drops. Adaptive bitrate and measured end-to-end latency remain. |
+| Low-latency mode | Receiver menu/`L` toggle selects a 3-frame queue; smoothness mode selects 8 frames. Sender avoids B-frame reordering and bounds outstanding frames; 8/20/40 Mbps presets available. | Adaptive bitrate and measured end-to-end latency remain; physical latency benchmarks are pending. |
 | Simultaneous play, record and charge | Recording menu/F9 and MP4 remux path added; raw fallback retained. Wired charging remains unavailable until USB mirroring exists | Verify MP4 playback on real streams. Wired mirroring must be implemented before charging-while-casting can be claimed. |
 | Video rotation | Keyboard shortcut and visible View menu | Persist per-device preference. |
 | Crop / fit / stretch / original / zoom | Keyboard shortcuts and visible View menu | Persist per-device preferences. |
@@ -58,7 +58,7 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 ### Stage 2 — Quality and performance
 - Native / 1080p / 1440p / 2K / 4K maximum-resolution presets, negotiated 30/60/120 FPS caps and 8/20/40 Mbps bitrate presets (code added; iOS resolution downscale build passed at the initial downscale commit).
 - H.264/HEVC negotiation and user preference (code added), plus graceful fallback.
-- Adaptive bitrate/queue pressure handling.
+- Low-latency (3-frame) and smoothness (8-frame) queue modes added; adaptive bitrate and transport-aware automatic quality remain.
 - Performance overlay: actual resolution, measured FPS, throughput, RTT, estimated latency, decode mode and dropped frames.
 - Test target iPhone and Windows PC; report measurements rather than marketing claims.
 
