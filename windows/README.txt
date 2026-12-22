@@ -4,7 +4,7 @@ Gem Mirroring / ScreenShare Receiver — Windows 11 x64
 2. Run ScreenShareReceiver.exe.
 3. Allow it through Windows Firewall on a Private network. The receiver listens on TCP port 5005.
 4. Open ScreenShare on the iPhone, tap Start mirroring, choose ScreenShare, then tap Start Broadcast.
-5. Keep the iPhone and PC on the same Wi-Fi/LAN. PC Ethernet + iPhone Wi-Fi works when both are on the same router.
+5. Keep the iPhone and PC on the same Wi-Fi/LAN for wireless mode. PC Ethernet + iPhone Wi-Fi works when both are on the same router.
 
 Menu controls: View (rotate, scale, zoom, fullscreen), Recording, Quality (30/60/120 FPS and 8/20/40 Mbps), Codec (H.264 / HEVC preference). Quality and codec changes apply after reconnecting the iPhone broadcast. The displayed FPS remains the measured rate, not the requested cap.
 
@@ -20,11 +20,12 @@ Keyboard controls:
 
 The window title displays dimensions, codec, decode mode, frame rate, bitrate, decode time, network estimate and dropped frames.
 
-Limits in this baseline:
-- Wi-Fi/LAN only; no USB-C transport.
-- Video only; no audio forwarding.
+Current limitations:
+- USB/usbmuxd mode is implemented as a prototype and still needs a physical iPhone + Windows cable test.
+- App audio is implemented in code; iOS CI and hardware audio/video-sync tests are still pending. Microphone forwarding is not included.
 - No pairing or encryption. Use a trusted private network.
-- No OBS virtual camera integration.
+- OBS Window Capture → OBS Virtual Camera is the current mirrored-screen webcam workaround; a native Gem Mirroring virtual camera is not included.
+- One phone stream is supported at a time; multi-device mirroring is not implemented.
 
 
 USB-C connection (hybrid mode):
