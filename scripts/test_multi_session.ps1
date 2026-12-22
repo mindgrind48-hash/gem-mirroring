@@ -77,6 +77,7 @@ $clients = [System.Collections.Generic.List[System.Net.Sockets.TcpClient]]::new(
 
 try {
     $deadline = (Get-Date).AddSeconds(30)
+    Write-Host 'Connecting first synthetic phone...'
     $first = $null
     while ((Get-Date) -lt $deadline -and $null -eq $first) {
         try { $first = Connect-And-Hello 'CI iPhone One' }
@@ -86,10 +87,13 @@ try {
     }
     if ($null -eq $first) { throw 'Receiver did not accept the first synthetic phone connection.' }
     $clients.Add($first.Client)
+    Write-Host "First phone received reply type $($first.Reply.Type)."
     if ($first.Reply.Type -ne 0x02) { throw "First phone expected HELLO_ACK (2), got $($first.Reply.Type)." }
 
+    Write-Host 'Connecting second synthetic phone...'
     $second = Connect-And-Hello 'CI iPhone Two'
     $clients.Add($second.Client)
+    Write-Host "Second phone received reply type $($second.Reply.Type)."
     if ($second.Reply.Type -ne 0x02) { throw "Second phone expected HELLO_ACK (2), got $($second.Reply.Type)." }
 
     $processDeadline = (Get-Date).AddSeconds(10)
@@ -101,8 +105,10 @@ try {
     }
     if ($processCount -lt 3) { throw "Expected hub + two isolated session windows; found $processCount processes." }
 
+    Write-Host 'Connecting third synthetic phone to verify the two-session limit...'
     $third = Connect-And-Hello 'CI iPhone Three'
     $clients.Add($third.Client)
+    Write-Host "Third phone received reply type $($third.Reply.Type)."
     if ($third.Reply.Type -ne 0x7F) { throw "Third phone should be rejected with BYE (127) at the two-session cap; got $($third.Reply.Type)." }
 
     Write-Host 'PASS: two phones received independent HELLO_ACK replies and separate receiver processes; third phone was rejected cleanly.'
