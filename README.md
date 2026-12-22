@@ -45,3 +45,8 @@ The source repository's latest `release-v0.1` run (`51054309686`) passed its Win
 ## Screen-mirroring feature parity
 
 See [DOUWAN_SCREEN_MIRRORING_PARITY.md](docs/DOUWAN_SCREEN_MIRRORING_PARITY.md) for the feature-by-feature comparison, staged implementation and verification criteria. This work targets DouWan's phone **screen mirroring** product only; it excludes the separate DouWan Camera phone-camera product.
+
+
+### Receiver controls
+
+The Windows receiver now has a View menu for scale mode, rotation, zoom, reset and fullscreen, plus a Recording menu. Press **H** to hide/show the menu bar, **F9** to start/stop recording, **M** to cycle fit/stretch/crop/original, **R** to rotate and use the mouse wheel to zoom. Recordings are remuxed to MP4 when FFmpeg can parse the stream; the raw H.264/HEVC stream is kept as a fallback if remuxing fails.
