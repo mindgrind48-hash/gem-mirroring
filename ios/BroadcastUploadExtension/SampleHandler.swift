@@ -303,7 +303,11 @@ class SampleHandler: RPBroadcastSampleHandler {
         if !configSent {
             guard isKey, !paramSets.isEmpty else { lock.lock(); forceKey = true; lock.unlock(); return }  // need a keyframe to announce
             var w = ByteWriter()
-            w.u8(useHEVC ? 2 : 1); w.u16(UInt16(encW)); w.u16(UInt16(encH)); w.u8(60); w.u8(rotation)
+            lock.lock()
+            let actualCodec = useHEVC ? 2 : 1
+            let actualFPSCap = UInt8(max(1, min(120, targetFPS)))
+            lock.unlock()
+            w.u8(UInt8(actualCodec)); w.u16(UInt16(encW)); w.u16(UInt16(encH)); w.u8(actualFPSCap); w.u8(rotation)
             w.u16(UInt16(paramSets.count)); w.bytes(paramSets)
             send(.videoConfig, payload: w.data)
             configSent = true; sentRotation = rotation
