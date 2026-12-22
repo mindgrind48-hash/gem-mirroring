@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -70,6 +71,7 @@ static uint64_t nowNs() {
 struct Item { bool isConfig = false; ss::VideoConfig cfg; std::vector<uint8_t> data; uint64_t sendNs = 0, recvNs = 0; bool key = false; };
 struct Nv12 { int w = 0, h = 0; std::vector<uint8_t> y, uv; };
 
+static void setStatus(const std::string& s);
 static bool publishVirtualCameraFrame(const Nv12& frame) {
   if (!gVirtualCameraPublishing.load() || frame.w <= 0 || frame.h <= 0) return false;
 
