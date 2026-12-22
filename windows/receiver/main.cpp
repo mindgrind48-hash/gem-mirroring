@@ -13,6 +13,8 @@
 #include <windns.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Devices.Bluetooth.h>
+#include <winrt/Windows.Devices.Bluetooth.GenericAttributeProfile.h>
+#include <winrt/Windows.Storage.Streams.h>
 #include <winrt/base.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -21,6 +23,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -28,8 +31,10 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <future>
 #include <mutex>
 #include <string>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -721,6 +726,415 @@ static void bluetoothCapabilityThread() {
   }
 }
 
+
+namespace gatt = winrt::Windows::Devices::Bluetooth::GenericAttributeProfile;
+namespace streams = winrt::Windows::Storage::Streams;
+
+static winrt::guid bleUuid(uint32_t shortId) {
+  return winrt::guid{shortId, 0x0000, 0x1000, {0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB}};
+}
+
+static streams::IBuffer makeGattBuffer(const std::vector<uint8_t>& bytes) {
+  streams::DataWriter writer;
+  for (uint8_t byte : bytes) writer.WriteByte(byte);
+  return writer.DetachBuffer();
+}
+
+class BluetoothHidDevice {
+ public:
+  bool start(std::string& error) {
+    if (active_.load()) return true;
+    if (worker_.joinable()) worker_.join();
+
+    stopRequested_ = false;
+    std::promise<std::string> ready;
+    auto result = ready.get_future();
+    worker_ = std::thread([this, signal = std::move(ready)]() mutable {
+      bool apartmentInitialized = false;
+      bool startupSignalled = false;
+      try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        apartmentInitialized = true;
+
+        const auto adapter = winrt::Windows::Devices::Bluetooth::BluetoothAdapter::GetDefaultAsync().get();
+        if (!adapter || !adapter.IsPeripheralRoleSupported()) {
+          throw std::runtime_error("This Bluetooth adapter cannot operate as a BLE peripheral. Use a compatible adapter.");
+        }
+        gBlePeripheralSupported = 1;
+
+        createGattDatabase();
+        hidProvider_.StartAdvertising();
+        batteryProvider_.StartAdvertising();
+        deviceInfoProvider_.StartAdvertising();
+        active_ = true;
+        signal.set_value("");
+        startupSignalled = true;
+        setStatus("Bluetooth HID is advertising. Pair the PC from iPhone Settings → Bluetooth.");
+
+        for (;;) {
+          QueuedReport report;
+          {
+            std::unique_lock<std::mutex> lock(queueMutex_);
+            queueChanged_.wait(lock, [this] { return stopRequested_.load() || !queue_.empty(); });
+            if (stopRequested_.load() && queue_.empty()) break;
+            report = std::move(queue_.front());
+            queue_.pop_front();
+          }
+
+          try {
+            const auto& characteristic = report.mouse ? mouseReport_ : keyboardReport_;
+            if (characteristic.SubscribedClients().Size() == 0) continue;
+            characteristic.NotifyValueAsync(makeGattBuffer(report.bytes)).get();
+          } catch (const winrt::hresult_error& e) {
+            setStatus("Bluetooth HID report failed: " + winrt::to_string(e.message()));
+          } catch (...) {
+            setStatus("Bluetooth HID report could not be delivered.");
+          }
+        }
+
+        stopProviders();
+        active_ = false;
+        if (apartmentInitialized) winrt::uninit_apartment();
+      } catch (const winrt::hresult_error& e) {
+        active_ = false;
+        stopProviders();
+        if (!startupSignalled) signal.set_value("Bluetooth HID setup failed: " + winrt::to_string(e.message()));
+        if (apartmentInitialized) {
+          try { winrt::uninit_apartment(); } catch (...) {}
+        }
+      } catch (const std::exception& e) {
+        active_ = false;
+        stopProviders();
+        if (!startupSignalled) signal.set_value(e.what());
+        if (apartmentInitialized) {
+          try { winrt::uninit_apartment(); } catch (...) {}
+        }
+      } catch (...) {
+        active_ = false;
+        stopProviders();
+        if (!startupSignalled) signal.set_value("Unknown Bluetooth HID setup error.");
+        if (apartmentInitialized) {
+          try { winrt::uninit_apartment(); } catch (...) {}
+        }
+      }
+    });
+
+    error = result.get();
+    if (!error.empty()) {
+      stopRequested_ = true;
+      queueChanged_.notify_all();
+      if (worker_.joinable()) worker_.join();
+      return false;
+    }
+    return true;
+  }
+
+  void stop() {
+    stopRequested_ = true;
+    queueChanged_.notify_all();
+    if (worker_.joinable()) worker_.join();
+    active_ = false;
+    {
+      std::lock_guard<std::mutex> lock(queueMutex_);
+      queue_.clear();
+    }
+  }
+
+  bool active() const { return active_.load(); }
+
+  void sendKeyboard(const std::array<uint8_t, 8>& report) {
+    enqueue(false, std::vector<uint8_t>(report.begin(), report.end()));
+  }
+
+  void sendMouse(const std::array<uint8_t, 4>& report) {
+    enqueue(true, std::vector<uint8_t>(report.begin(), report.end()));
+  }
+
+ private:
+  struct QueuedReport {
+    bool mouse = false;
+    std::vector<uint8_t> bytes;
+  };
+
+  std::atomic<bool> active_{false};
+  std::atomic<bool> stopRequested_{false};
+  std::thread worker_;
+  std::mutex queueMutex_;
+  std::condition_variable queueChanged_;
+  std::deque<QueuedReport> queue_;
+  gatt::GattServiceProvider hidProvider_{nullptr};
+  gatt::GattServiceProvider batteryProvider_{nullptr};
+  gatt::GattServiceProvider deviceInfoProvider_{nullptr};
+  gatt::GattLocalCharacteristic keyboardReport_{nullptr};
+  gatt::GattLocalCharacteristic mouseReport_{nullptr};
+  gatt::GattLocalCharacteristic protocolMode_{nullptr};
+
+  static gatt::GattServiceProvider createProvider(uint32_t serviceUuid) {
+    const auto result = gatt::GattServiceProvider::CreateAsync(bleUuid(serviceUuid)).get();
+    if (result.Error() != winrt::Windows::Devices::Bluetooth::BluetoothError::Success) {
+      throw std::runtime_error("Windows could not create a Bluetooth HID service.");
+    }
+    return result.ServiceProvider();
+  }
+
+  static gatt::GattLocalCharacteristic createCharacteristic(
+      const gatt::GattLocalService& service,
+      uint32_t characteristicUuid,
+      gatt::GattCharacteristicProperties properties,
+      const std::vector<uint8_t>& initialValue,
+      bool protectRead,
+      bool protectWrite) {
+    gatt::GattLocalCharacteristicParameters parameters;
+    parameters.CharacteristicProperties(properties);
+    if (!initialValue.empty()) parameters.StaticValue(makeGattBuffer(initialValue));
+    if (protectRead) parameters.ReadProtectionLevel(gatt::GattProtectionLevel::EncryptionRequired);
+    if (protectWrite) parameters.WriteProtectionLevel(gatt::GattProtectionLevel::EncryptionRequired);
+
+    const auto result = service.CreateCharacteristicAsync(bleUuid(characteristicUuid), parameters).get();
+    if (result.Error() != winrt::Windows::Devices::Bluetooth::BluetoothError::Success) {
+      throw std::runtime_error("Windows could not create a required Bluetooth HID characteristic.");
+    }
+    return result.Characteristic();
+  }
+
+  static void addReportReference(const gatt::GattLocalCharacteristic& characteristic, uint8_t reportId) {
+    gatt::GattLocalDescriptorParameters parameters;
+    parameters.ReadProtectionLevel(gatt::GattProtectionLevel::EncryptionRequired);
+    parameters.StaticValue(makeGattBuffer({reportId, 0x01})); // Input Report
+    const auto result = characteristic.CreateDescriptorAsync(bleUuid(0x2908), parameters).get();
+    if (result.Error() != winrt::Windows::Devices::Bluetooth::BluetoothError::Success) {
+      throw std::runtime_error("Windows could not create the HID Report Reference descriptor.");
+    }
+  }
+
+  void createGattDatabase() {
+    // HID over GATT requires the HID service and companion Battery and Device Information services.
+    hidProvider_ = createProvider(0x1812);
+    batteryProvider_ = createProvider(0x180F);
+    deviceInfoProvider_ = createProvider(0x180A);
+
+    auto hid = hidProvider_.Service();
+    createCharacteristic(hid, 0x2A4A, gatt::GattCharacteristicProperties::Read,
+                         {0x11, 0x01, 0x00, 0x02}, true, false); // HID Information v1.11
+    createCharacteristic(hid, 0x2A4B, gatt::GattCharacteristicProperties::Read,
+                         {
+                           0x05,0x01,0x09,0x06,0xA1,0x01,0x85,0x01,
+                           0x05,0x07,0x19,0xE0,0x29,0xE7,0x15,0x00,0x25,0x01,
+                           0x75,0x01,0x95,0x08,0x81,0x02,0x75,0x08,0x95,0x01,0x81,0x01,
+                           0x05,0x08,0x19,0x01,0x29,0x05,0x75,0x01,0x95,0x05,0x91,0x02,
+                           0x75,0x03,0x95,0x01,0x91,0x01,
+                           0x05,0x07,0x19,0x00,0x29,0x65,0x15,0x00,0x25,0x65,
+                           0x75,0x08,0x95,0x06,0x81,0x00,0xC0,
+                           0x05,0x01,0x09,0x02,0xA1,0x01,0x85,0x02,
+                           0x09,0x01,0xA1,0x00,
+                           0x05,0x09,0x19,0x01,0x29,0x03,0x15,0x00,0x25,0x01,
+                           0x95,0x03,0x75,0x01,0x81,0x02,0x95,0x01,0x75,0x05,0x81,0x01,
+                           0x05,0x01,0x09,0x30,0x09,0x31,0x15,0x81,0x25,0x7F,
+                           0x75,0x08,0x95,0x02,0x81,0x06,
+                           0x09,0x38,0x15,0x81,0x25,0x7F,0x75,0x08,0x95,0x01,0x81,0x06,
+                           0xC0,0xC0
+                         }, true, false); // Keyboard + relative mouse report map
+    protocolMode_ = createCharacteristic(hid, 0x2A4E,
+        gatt::GattCharacteristicProperties::Read |
+        gatt::GattCharacteristicProperties::Write |
+        gatt::GattCharacteristicProperties::WriteWithoutResponse,
+        {0x01}, true, true);
+    protocolMode_.WriteRequested([this](gatt::GattLocalCharacteristic const&,
+                                        gatt::GattWriteRequestedEventArgs const& args) {
+      auto deferral = args.GetDeferral();
+      try {
+        const auto request = args.GetRequestAsync().get();
+        streams::DataReader reader = streams::DataReader::FromBuffer(request.Value());
+        if (reader.UnconsumedBufferLength() > 0) protocolModeValue_ = reader.ReadByte();
+        if (request.Option() == gatt::GattWriteOption::WriteWithResponse) request.Respond();
+      } catch (...) {}
+      deferral.Complete();
+    });
+
+    auto controlPoint = createCharacteristic(hid, 0x2A4C,
+        gatt::GattCharacteristicProperties::WriteWithoutResponse, {}, false, true);
+    controlPoint.WriteRequested([](gatt::GattLocalCharacteristic const&,
+                                   gatt::GattWriteRequestedEventArgs const& args) {
+      auto deferral = args.GetDeferral();
+      try {
+        const auto request = args.GetRequestAsync().get();
+        if (request.Option() == gatt::GattWriteOption::WriteWithResponse) request.Respond();
+      } catch (...) {}
+      deferral.Complete();
+    });
+
+    keyboardReport_ = createCharacteristic(hid, 0x2A4D,
+        gatt::GattCharacteristicProperties::Read | gatt::GattCharacteristicProperties::Notify,
+        std::vector<uint8_t>(8, 0), true, false);
+    mouseReport_ = createCharacteristic(hid, 0x2A4D,
+        gatt::GattCharacteristicProperties::Read | gatt::GattCharacteristicProperties::Notify,
+        std::vector<uint8_t>(4, 0), true, false);
+    addReportReference(keyboardReport_, 0x01);
+    addReportReference(mouseReport_, 0x02);
+    keyboardReport_.SubscribedClientsChanged([this](auto const&, auto const&) {
+      setStatus(keyboardReport_.SubscribedClients().Size() > 0
+        ? "iPhone paired to Bluetooth HID. Click the receiver window and use its mouse/keyboard."
+        : "Bluetooth HID is advertising. Pair the PC from iPhone Settings → Bluetooth.");
+    });
+
+    auto battery = batteryProvider_.Service();
+    createCharacteristic(battery, 0x2A19, gatt::GattCharacteristicProperties::Read,
+                         {100}, true, false);
+
+    auto deviceInfo = deviceInfoProvider_.Service();
+    createCharacteristic(deviceInfo, 0x2A29, gatt::GattCharacteristicProperties::Read,
+                         {'G','e','m',' ','M','i','r','r','o','r','i','n','g'}, true, false);
+    createCharacteristic(deviceInfo, 0x2A24, gatt::GattCharacteristicProperties::Read,
+                         {'S','c','r','e','e','n',' ','M','i','r','r','o','r','i','n','g'}, true, false);
+    createCharacteristic(deviceInfo, 0x2A50, gatt::GattCharacteristicProperties::Read,
+                         {0x02,0x00,0x00,0x01,0x00,0x01,0x00}, true, false);
+  }
+
+  void enqueue(bool mouse, std::vector<uint8_t> bytes) {
+    if (!active_.load()) return;
+    {
+      std::lock_guard<std::mutex> lock(queueMutex_);
+      if (queue_.size() >= 128) {
+        // Coalesce old pointer reports, but keep keyboard transitions in order.
+        if (mouse) {
+          auto it = std::find_if(queue_.begin(), queue_.end(), [](const QueuedReport& r) { return r.mouse; });
+          if (it != queue_.end()) queue_.erase(it);
+          else return;
+        } else {
+          return;
+        }
+      }
+      queue_.push_back(QueuedReport{mouse, std::move(bytes)});
+    }
+    queueChanged_.notify_one();
+  }
+
+  void stopProviders() noexcept {
+    try { if (hidProvider_) hidProvider_.StopAdvertising(); } catch (...) {}
+    try { if (batteryProvider_) batteryProvider_.StopAdvertising(); } catch (...) {}
+    try { if (deviceInfoProvider_) deviceInfoProvider_.StopAdvertising(); } catch (...) {}
+    keyboardReport_ = nullptr;
+    mouseReport_ = nullptr;
+    protocolMode_ = nullptr;
+    hidProvider_ = nullptr;
+    batteryProvider_ = nullptr;
+    deviceInfoProvider_ = nullptr;
+  }
+
+  std::atomic<uint8_t> protocolModeValue_{1};
+};
+
+static BluetoothHidDevice gBluetoothHid;
+static std::atomic<bool> gBleInputMode{false};
+static std::array<bool, 256> gBlePressedKeys{};
+static uint8_t gBleModifiers = 0;
+static uint8_t gBleMouseButtons = 0;
+static POINT gBleLastMouse{};
+static bool gBleHasMousePosition = false;
+
+static uint8_t mapVirtualKeyToHid(WPARAM key, LPARAM flags) {
+  if (key >= 'A' && key <= 'Z') return uint8_t(0x04 + key - 'A');
+  if (key >= '1' && key <= '9') return uint8_t(0x1E + key - '1');
+  if (key == '0') return 0x27;
+  if (key >= VK_F1 && key <= VK_F12) return uint8_t(0x3A + key - VK_F1);
+  switch (key) {
+    case VK_RETURN: return 0x28;
+    case VK_ESCAPE: return 0x29;
+    case VK_BACK: return 0x2A;
+    case VK_TAB: return 0x2B;
+    case VK_SPACE: return 0x2C;
+    case VK_OEM_MINUS: return 0x2D;
+    case VK_OEM_PLUS: return 0x2E;
+    case VK_OEM_4: return 0x2F;
+    case VK_OEM_6: return 0x30;
+    case VK_OEM_5: return 0x31;
+    case VK_OEM_3: return 0x32;
+    case VK_OEM_1: return 0x33;
+    case VK_OEM_7: return 0x34;
+    case VK_OEM_COMMA: return 0x36;
+    case VK_OEM_PERIOD: return 0x37;
+    case VK_OEM_2: return 0x38;
+    case VK_CAPITAL: return 0x39;
+    case VK_SNAPSHOT: return 0x46;
+    case VK_SCROLL: return 0x47;
+    case VK_PAUSE: return 0x48;
+    case VK_INSERT: return 0x49;
+    case VK_HOME: return 0x4A;
+    case VK_PRIOR: return 0x4B;
+    case VK_DELETE: return 0x4C;
+    case VK_END: return 0x4D;
+    case VK_NEXT: return 0x4E;
+    case VK_RIGHT: return 0x4F;
+    case VK_LEFT: return 0x50;
+    case VK_DOWN: return 0x51;
+    case VK_UP: return 0x52;
+    case VK_NUMLOCK: return 0x53;
+    case VK_DIVIDE: return 0x54;
+    case VK_MULTIPLY: return 0x55;
+    case VK_SUBTRACT: return 0x56;
+    case VK_ADD: return 0x57;
+    case VK_DECIMAL: return 0x63;
+    case VK_NUMPAD0: return 0x62;
+    case VK_NUMPAD1: return 0x59;
+    case VK_NUMPAD2: return 0x5A;
+    case VK_NUMPAD3: return 0x5B;
+    case VK_NUMPAD4: return 0x5C;
+    case VK_NUMPAD5: return 0x5D;
+    case VK_NUMPAD6: return 0x5E;
+    case VK_NUMPAD7: return 0x5F;
+    case VK_NUMPAD8: return 0x60;
+    case VK_NUMPAD9: return 0x61;
+    case VK_SHIFT: {
+      const UINT scan = (UINT(flags) >> 16) & 0xFF;
+      return MapVirtualKeyW(scan, MAPVK_VSC_TO_VK_EX) == VK_RSHIFT ? 0xE5 : 0xE1;
+    }
+    case VK_CONTROL: return (flags & (1LL << 24)) ? 0xE4 : 0xE0;
+    case VK_MENU: return (flags & (1LL << 24)) ? 0xE6 : 0xE2;
+    case VK_LWIN: return 0xE3;
+    case VK_RWIN: return 0xE7;
+    default: return 0;
+  }
+}
+
+static void sendBleKeyboardKey(WPARAM key, LPARAM flags, bool down) {
+  const uint8_t usage = mapVirtualKeyToHid(key, flags);
+  if (usage == 0) return;
+  if (usage >= 0xE0 && usage <= 0xE7) {
+    const uint8_t mask = uint8_t(1u << (usage - 0xE0));
+    if (down) gBleModifiers |= mask; else gBleModifiers &= uint8_t(~mask);
+  } else {
+    gBlePressedKeys[usage] = down;
+  }
+
+  std::array<uint8_t, 8> report{};
+  report[0] = gBleModifiers;
+  size_t output = 2;
+  for (size_t code = 1; code < gBlePressedKeys.size(); ++code) {
+    if (!gBlePressedKeys[code]) continue;
+    if (output < report.size()) report[output++] = uint8_t(code);
+    else {
+      std::fill(report.begin() + 2, report.end(), uint8_t(0x01)); // HID ErrorRollOver
+      break;
+    }
+  }
+  gBluetoothHid.sendKeyboard(report);
+}
+
+static int8_t clampHidDelta(int value) {
+  return int8_t(std::clamp(value, -127, 127));
+}
+
+static void sendBleMouseReport(int dx, int dy, int wheel) {
+  std::array<uint8_t, 4> report{
+    gBleMouseButtons,
+    uint8_t(clampHidDelta(dx)),
+    uint8_t(clampHidDelta(dy)),
+    uint8_t(clampHidDelta(wheel))
+  };
+  gBluetoothHid.sendMouse(report);
+}
+
+
 static void pruneSessionWorkersLocked() {
   for (auto it = gSessionWorkers.begin(); it != gSessionWorkers.end();) {
     HANDLE process = *it;
@@ -1140,7 +1554,8 @@ enum : UINT {
   IDM_HELP_SHORTCUTS,
   IDM_HELP_OBS,
   IDM_AUDIO_MUTE,
-  IDM_CONTROL_BLE_STATUS
+  IDM_CONTROL_BLE_STATUS,
+  IDM_CONTROL_BLE_TOGGLE
 };
 
 static HMENU gMainMenu = nullptr;
@@ -1195,6 +1610,7 @@ static HMENU buildMainMenu() {
   HMENU help = CreatePopupMenu();
   AppendMenuW(help, MF_STRING, IDM_HELP_SHORTCUTS, L"Keyboard shortcuts");
   AppendMenuW(help, MF_STRING, IDM_CONTROL_BLE_STATUS, L"Check Bluetooth iPhone-control support");
+  AppendMenuW(help, MF_STRING, IDM_CONTROL_BLE_TOGGLE, L"Start / Stop iPhone keyboard and mouse control");
   AppendMenuW(help, MF_STRING, IDM_HELP_OBS, L"Use mirrored screen in OBS / Zoom / Discord");
   AppendMenuW(root, MF_POPUP, (UINT_PTR)help, L"&Help");
   return root;
@@ -1256,6 +1672,33 @@ static void handleMenuCommand(HWND h, UINT command) {
       gAudioMuted = !gAudioMuted.load();
       CheckMenuItem(GetSubMenu(gMainMenu, 3), IDM_AUDIO_MUTE, MF_BYCOMMAND | (gAudioMuted ? MF_CHECKED : MF_UNCHECKED));
       break;
+    case IDM_CONTROL_BLE_TOGGLE: {
+      if (gBluetoothHid.active()) {
+        gBleInputMode = false;
+        gBlePressedKeys.fill(false);
+        gBleModifiers = 0;
+        gBleMouseButtons = 0;
+        gBluetoothHid.stop();
+        setStatus("Bluetooth HID stopped. Screen mirroring remains active.");
+        MessageBoxW(h, L"Bluetooth keyboard/mouse control has stopped. Screen mirroring is still available.",
+                    L"Gem Mirroring", MB_OK | MB_ICONINFORMATION);
+      } else {
+        std::string error;
+        if (!gBluetoothHid.start(error)) {
+          MessageBoxA(h, error.c_str(), "Bluetooth HID could not start", MB_OK | MB_ICONWARNING);
+        } else {
+          gBleInputMode = true;
+          gBleHasMousePosition = false;
+          MessageBoxW(h,
+            L"Bluetooth HID is now advertising. On the iPhone, open Settings → Bluetooth and pair with this Windows PC.\n\n"
+            L"After pairing, click the ScreenShare receiver window. Its mouse and keyboard will be sent to the iPhone.\n"
+            L"Press Escape in the receiver window to pause input, or use Help → Start / Stop iPhone keyboard and mouse control to stop the HID service.\n\n"
+            L"iOS may require pointer/AssistiveTouch settings for mouse navigation. This feature uses standard Bluetooth keyboard/mouse input; it does not inject arbitrary touchscreen gestures.",
+            L"Pair iPhone with Gem Mirroring", MB_OK | MB_ICONINFORMATION);
+        }
+      }
+      break;
+    }
     case IDM_CONTROL_BLE_STATUS: {
       const int support = gBlePeripheralSupported.load();
       const wchar_t* message = support > 0
@@ -1320,6 +1763,42 @@ static void updateTitle(HWND h) {
 }
 
 static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  if (gBleInputMode.load()) {
+    switch (m) {
+      case WM_KEYDOWN:
+      case WM_SYSKEYDOWN:
+        if (w == VK_ESCAPE) {
+          gBleInputMode = false;
+          gBlePressedKeys.fill(false);
+          gBleModifiers = 0;
+          gBluetoothHid.sendKeyboard({});
+          setStatus("iPhone keyboard/mouse input paused. Mirroring continues.");
+          return 0;
+        }
+        sendBleKeyboardKey(w, l, true);
+        return 0;
+      case WM_KEYUP:
+      case WM_SYSKEYUP:
+        sendBleKeyboardKey(w, l, false);
+        return 0;
+      case WM_MOUSEMOVE: {
+        POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        if (gBleHasMousePosition) {
+          sendBleMouseReport(point.x - gBleLastMouse.x, point.y - gBleLastMouse.y, 0);
+        }
+        gBleLastMouse = point;
+        gBleHasMousePosition = true;
+        return 0;
+      }
+      case WM_LBUTTONDOWN: gBleMouseButtons |= 0x01; SetCapture(h); sendBleMouseReport(0, 0, 0); return 0;
+      case WM_LBUTTONUP: gBleMouseButtons &= uint8_t(~0x01); sendBleMouseReport(0, 0, 0); if (GetCapture() == h) ReleaseCapture(); return 0;
+      case WM_RBUTTONDOWN: gBleMouseButtons |= 0x02; SetCapture(h); sendBleMouseReport(0, 0, 0); return 0;
+      case WM_RBUTTONUP: gBleMouseButtons &= uint8_t(~0x02); sendBleMouseReport(0, 0, 0); if (GetCapture() == h) ReleaseCapture(); return 0;
+      case WM_MBUTTONDOWN: gBleMouseButtons |= 0x04; SetCapture(h); sendBleMouseReport(0, 0, 0); return 0;
+      case WM_MBUTTONUP: gBleMouseButtons &= uint8_t(~0x04); sendBleMouseReport(0, 0, 0); if (GetCapture() == h) ReleaseCapture(); return 0;
+      case WM_MOUSEWHEEL: sendBleMouseReport(0, 0, GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA); return 0;
+    }
+  }
   switch (m) {
     case WM_SIZE: if (w != SIZE_MINIMIZED) { gR.resize(LOWORD(l), HIWORD(l)); renderNow(); } return 0;
     case WM_APP: case WM_PAINT: { renderNow(); ValidateRect(h, nullptr); return 0; }
