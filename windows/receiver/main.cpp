@@ -61,6 +61,8 @@ static std::atomic<bool> gRecord{false};
 static std::atomic<uint8_t> gTargetFps{60};
 static std::atomic<uint32_t> gTargetBitrateKbps{20000};
 static std::atomic<bool> gPreferHevc{false};
+static std::atomic<uint16_t> gMaxWidth{0};
+static std::atomic<uint16_t> gMaxHeight{0};
 static std::string gStatus = "starting";
 static std::mutex gStatusM;
 static void setStatus(const std::string& s) { std::lock_guard<std::mutex> g(gStatusM); gStatus = s; }
@@ -370,7 +372,7 @@ static void handleConnection(SOCKET s) {
           ss::HelloAck a;
           bool hevcAvailable = (h->codecMask & 2) != 0;
           a.codec = (gPreferHevc.load() && hevcAvailable) ? ss::Codec::HEVC : ss::Codec::H264;
-          a.width = 0; a.height = 0;  // zero means keep the phone's native captured dimensions
+          a.width = gMaxWidth.load(); a.height = gMaxHeight.load();  // zero means native; otherwise maximum bounds
           a.fps = gTargetFps.load();
           a.bitrateKbps = gTargetBitrateKbps.load();
           codec = a.codec; sendMsg(s, ss::Type::HelloAck, ss::encode(a));
@@ -576,6 +578,11 @@ enum : UINT {
   IDM_BITRATE_40,
   IDM_CODEC_H264,
   IDM_CODEC_HEVC,
+  IDM_RES_NATIVE,
+  IDM_RES_1080,
+  IDM_RES_1440,
+  IDM_RES_2K,
+  IDM_RES_4K,
   IDM_HELP_SHORTCUTS
 };
 
@@ -608,6 +615,14 @@ static HMENU buildMainMenu() {
   AppendMenuW(quality, MF_STRING, IDM_BITRATE_20, L"Bitrate: 20 Mbps");
   AppendMenuW(quality, MF_STRING, IDM_BITRATE_40, L"Bitrate: 40 Mbps");
   AppendMenuW(root, MF_POPUP, (UINT_PTR)quality, L"&Quality");
+
+  HMENU resolution = CreatePopupMenu();
+  AppendMenuW(resolution, MF_STRING, IDM_RES_NATIVE, L"Native source resolution");
+  AppendMenuW(resolution, MF_STRING, IDM_RES_1080, L"Up to 1080p");
+  AppendMenuW(resolution, MF_STRING, IDM_RES_1440, L"Up to 1440p");
+  AppendMenuW(resolution, MF_STRING, IDM_RES_2K, L"Up to 2K (2048 x 1080)");
+  AppendMenuW(resolution, MF_STRING, IDM_RES_4K, L"Up to 4K (3840 x 2160; source-limited)");
+  AppendMenuW(root, MF_POPUP, (UINT_PTR)resolution, L"&Resolution");
 
   HMENU codec = CreatePopupMenu();
   AppendMenuW(codec, MF_STRING, IDM_CODEC_H264, L"Prefer H.264");
@@ -644,6 +659,11 @@ static void handleMenuCommand(HWND h, UINT command) {
     case IDM_BITRATE_40: gTargetBitrateKbps = 40000; setStatus("40 Mbps selected; restart the iPhone broadcast to apply."); break;
     case IDM_CODEC_H264: gPreferHevc = false; setStatus("H.264 preferred; restart the iPhone broadcast to apply."); break;
     case IDM_CODEC_HEVC: gPreferHevc = true; setStatus("HEVC preferred; H.264 fallback if unavailable. Restart the broadcast to apply."); break;
+    case IDM_RES_NATIVE: gMaxWidth = 0; gMaxHeight = 0; setStatus("Native resolution selected. Restart the iPhone broadcast to apply."); break;
+    case IDM_RES_1080: gMaxWidth = 1920; gMaxHeight = 1080; setStatus("Up to 1080p selected. Source aspect ratio is preserved. Restart to apply."); break;
+    case IDM_RES_1440: gMaxWidth = 2560; gMaxHeight = 1440; setStatus("Up to 1440p selected. Source aspect ratio is preserved. Restart to apply."); break;
+    case IDM_RES_2K: gMaxWidth = 2048; gMaxHeight = 1080; setStatus("Up to 2K selected. Smaller phone screens are not upscaled. Restart to apply."); break;
+    case IDM_RES_4K: gMaxWidth = 3840; gMaxHeight = 2160; setStatus("Up to 4K selected; output will not exceed phone source resolution. Restart to apply."); break;
     case IDM_HELP_SHORTCUTS:
       MessageBoxW(h,
         L"M: cycle Fit / Stretch / Crop / Original\\n"
@@ -655,7 +675,7 @@ static void handleMenuCommand(HWND h, UINT command) {
         L"T: always on top\\n"
         L"F9: start / stop recording\\n"
         L"H: show / hide this control bar\\n"
-        L"Quality and codec choices apply to the next connection",
+        L"Quality, resolution and codec choices apply to the next connection",
         L"Gem Mirroring controls", MB_OK | MB_ICONINFORMATION);
       break;
   }
