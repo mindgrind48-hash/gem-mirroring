@@ -112,6 +112,8 @@ jobs:
           $license = Get-ChildItem $env:FFMPEG_ROOT -Filter 'LICENSE*' | Select-Object -First 1
           if ($license) {
             Copy-Item $license.FullName (Join-Path $outDir 'FFMPEG-LGPL-LICENSE.txt') -Force
+          } else {
+            "FFmpeg LGPL-2.1+ shared libraries from BtbN/FFmpeg-Builds (win64-lgpl-shared-8.1)." | Set-Content (Join-Path $outDir 'FFMPEG-LGPL-LICENSE.txt')
           }
 
           if (-not (Test-Path (Join-Path $outDir 'GemMirroring.exe'))) {
