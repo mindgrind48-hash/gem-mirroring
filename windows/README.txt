@@ -46,3 +46,6 @@ Phone audio:
 - This build forwards app audio, not microphone audio.
 - The stream is PCM S16LE over the existing TCP transport; no cloud/audio account is used.
 - Audio is still awaiting end-to-end device testing. If the Windows output device format is unsupported, audio remains unavailable while video mirroring continues.
+
+
+Multi-device: the hub is being upgraded to open up to two independent phone-session windows. Each session has its own decoding/audio/recording process. This feature is pending the current Windows CI build and a two-phone hardware test.
