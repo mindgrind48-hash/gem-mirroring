@@ -2,7 +2,7 @@ name: GemMirroring
 options:
   bundleIdPrefix: com.gemmirroring
   deploymentTarget:
-    iOS: "27.0"
+    iOS: "26.0"
 
 packages:
   GemMirroringProtocol:

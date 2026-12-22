@@ -89,7 +89,7 @@ All transports (USB `usbmuxd` and Wi-Fi LAN) share one big-endian binary framing
 ## 4. GitHub Actions CI/CD Rules (`.github/workflows/`)
 
 - **iOS (`build-ios-ipa.yml`):**
-  - MUST run on `runs-on: xcode-27` (arm64 macOS 27 + Xcode 27 / iOS 27 SDK).
+  - Runs on `runs-on: macos-26-intel` (Xcode 26.6 / iOS 26.5 SDK; `xcode-27` queued out at 15m on this account) with `deploymentTarget: iOS: "26.0"` (forward-compatible with iPhone 17 Pro Max iOS 27.3).
   - Run `xcodegen generate --spec project.yml`.
   - **CRITICAL XcodeGen Safeguard:** Always set `GENERATE_INFOPLIST_FILE: NO`, `INFOPLIST_FILE`, and `CODE_SIGN_ENTITLEMENTS` under `settings.base` — NEVER use `info:` or `entitlements:` `properties:` overrides that overwrite tracked plists/entitlements. Immediately run `git diff --exit-code` after `xcodegen` to prove tracked plists/entitlements were untouched.
   - Build unsigned Release `.ipa` (`CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""`) and upload artifact `GemMirroring-unsigned.ipa`.

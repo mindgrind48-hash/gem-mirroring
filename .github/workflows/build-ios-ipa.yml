@@ -17,8 +17,8 @@ concurrency:
 
 jobs:
   build-ios-ipa:
-    name: Build & Test iOS 27 (ScreenCaptureKit + 4K Webcam + Unsigned IPA)
-    runs-on: xcode-27
+    name: Build & Test iOS (ScreenCaptureKit + 4K Webcam + Unsigned IPA)
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - name: Checkout repository
@@ -40,9 +40,18 @@ jobs:
         run: |
           set -euo pipefail
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            if curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.43.0/xcodegen.zip; then
+              unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xg"
+              chmod +x "$RUNNER_TEMP/xg/xcodegen/bin/xcodegen"
+              echo "$RUNNER_TEMP/xg/xcodegen/bin" >> "$GITHUB_PATH"
+              "$RUNNER_TEMP/xg/xcodegen/bin/xcodegen" --version
+            else
+              brew install xcodegen
+              xcodegen --version
+            fi
+          else
+            xcodegen --version
           fi
-          xcodegen --version
 
       - name: Run Swift Package MCST v2 protocol tests
         working-directory: ios/Shared
