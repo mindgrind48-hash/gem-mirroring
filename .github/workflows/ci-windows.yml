@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "windows/receiver/**"
+      - "windows/GemMirroring.VirtualCam/**"
       - "scripts/**"
       - "windows/README.txt"
       - "protocol/**"
