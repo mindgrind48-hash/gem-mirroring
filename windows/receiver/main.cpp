@@ -34,6 +34,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/channel_layout.h>
 #include <libswscale/swscale.h>
 #include <libswresample/swresample.h>
 }
@@ -385,7 +386,8 @@ static void audioThread() {
   const int outputRate = int(mixFormat->nSamplesPerSec);
   const int outputChannels = int(mixFormat->nChannels);
   const int outputBlockAlign = int(mixFormat->nBlockAlign);
-  const int64_t outputLayout = av_get_default_channel_layout(outputChannels);
+  AVChannelLayout outputLayout{};
+  av_channel_layout_default(&outputLayout, outputChannels);
   SwrContext* resampler = nullptr;
   int currentInputRate = 0;
   int currentInputChannels = 0;
@@ -434,10 +436,12 @@ static void audioThread() {
 
         if (!resampler || currentInputRate != inputRate || currentInputChannels != inputChannels) {
           if (resampler) swr_free(&resampler);
-          const int64_t inputLayout = av_get_default_channel_layout(inputChannels);
-          resampler = swr_alloc_set_opts(nullptr, outputLayout, outputFormat, outputRate,
-                                         inputLayout, AV_SAMPLE_FMT_S16, inputRate, 0, nullptr);
-          if (!resampler || swr_init(resampler) < 0) {
+          AVChannelLayout inputLayout{};
+          av_channel_layout_default(&inputLayout, inputChannels);
+          const int allocationStatus = swr_alloc_set_opts2(&resampler, &outputLayout, outputFormat, outputRate,
+                                                           &inputLayout, AV_SAMPLE_FMT_S16, inputRate, 0, nullptr);
+          av_channel_layout_uninit(&inputLayout);
+          if (allocationStatus < 0 || !resampler || swr_init(resampler) < 0) {
             if (resampler) swr_free(&resampler);
             currentInputRate = 0;
             currentInputChannels = 0;
@@ -475,6 +479,7 @@ static void audioThread() {
 
   client->Stop();
   if (resampler) swr_free(&resampler);
+  av_channel_layout_uninit(&outputLayout);
   CoTaskMemFree(mixFormat);
   if (SUCCEEDED(comResult)) CoUninitialize();
 }
