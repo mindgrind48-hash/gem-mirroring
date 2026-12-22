@@ -60,3 +60,8 @@ Original app identifiers are preserved:
 The target is iPhone/iPad to Windows 11. This branch targets DouWan's **Plug and Play Screen Mirroring** feature set only. It excludes DouWan Camera phone-camera capture, multi-lens switching, beauty effects and camera-device streaming. See [DOUWAN_SCREEN_MIRRORING_PARITY.md](docs/DOUWAN_SCREEN_MIRRORING_PARITY.md) for the feature inventory and acceptance criteria.
 
 `main` remains unchanged; do not merge the feature branch until the outstanding iOS build and physical-device checks are complete.
+
+
+## iPhone control compatibility
+
+The receiver now checks whether the PC's default Bluetooth adapter supports the Windows BLE peripheral role and exposes the result under **Help → Check Bluetooth iPhone-control support**. This is only a compatibility check: the HID-over-GATT keyboard/mouse service and iPhone pairing/control flow are not implemented yet. DouWan's FAQ explicitly says iPhone control requires Windows Bluetooth peripheral mode and that desktop adapters may not support it.
