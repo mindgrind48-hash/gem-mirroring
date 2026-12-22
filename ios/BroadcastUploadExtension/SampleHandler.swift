@@ -115,6 +115,12 @@ class SampleHandler: RPBroadcastSampleHandler {
         acked = false
         parser = FrameParser()
         seqs.removeAll(keepingCapacity: true)
+        audioConfigSignature = nil
+        lock.lock()
+        forceKey = true
+        lock.unlock()
+        configSent = false
+        sentRotation = 255
         let current = connection
         connection.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
