@@ -24,7 +24,6 @@
 #include <ksmedia.h>
 #include <wrl/client.h>
 #include <mfapi.h>
-#include <mfplat.h>
 #include <mfvirtualcamera.h>
 #include "../GemMirroring.VirtualCam/include/vcam_shared_frame.hpp"
 
