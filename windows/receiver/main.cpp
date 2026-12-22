@@ -498,7 +498,7 @@ static bool startIproxyBridge() {
     return false;
   }
 
-  std::string command = "\"" + executable + "\" 5505 5005";
+  std::string command = "\"" + executable + "\" 5505:5005";
   STARTUPINFOA startup{};
   startup.cb = sizeof(startup);
   PROCESS_INFORMATION process{};
@@ -541,25 +541,36 @@ static void usbThread() {
   }
 
   while (!gQuit) {
-    // USB has priority when available. If there is already an active Wi-Fi session,
-    // wait for it to finish rather than sharing the single decoder/session state.
-    if (sConnected.load()) {
-      Sleep(300);
-      continue;
-    }
-
     SOCKET client = connectIproxyLoopback();
     if (client == INVALID_SOCKET) {
       Sleep(1000);
       continue;
     }
 
-    std::unique_lock<std::mutex> sessionLock(gSessionM);
-    if (gQuit || sConnected.load()) {
+    // iproxy may accept a localhost socket even when the iPhone side is unavailable.
+    // Wait briefly for the ReplayKit extension's HELLO frame before switching transports.
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(client, &readable);
+    timeval waitForHello{1, 0};
+    int ready = select(0, &readable, nullptr, nullptr, &waitForHello);
+    char magic[2] = {};
+    int peeked = ready > 0 ? recv(client, magic, sizeof(magic), MSG_PEEK) : 0;
+    if (peeked != 2 || uint8_t(magic[0]) != 0x53 || uint8_t(magic[1]) != 0x53) {
       closesocket(client);
+      Sleep(500);
       continue;
     }
-    setStatus("USB phone tunnel connected; waiting for iPhone broadcast handshake.");
+
+    // The phone listener prioritizes a newly attached USB session and closes its
+    // current Wi-Fi connection. The old receiver loop unwinds, then this thread
+    // takes the shared decoder session lock and becomes the active USB transport.
+    std::unique_lock<std::mutex> sessionLock(gSessionM);
+    if (gQuit) {
+      closesocket(client);
+      break;
+    }
+    setStatus("USB phone tunnel connected.");
     {
       std::lock_guard<std::mutex> g(gQm);
       gQ.clear();
