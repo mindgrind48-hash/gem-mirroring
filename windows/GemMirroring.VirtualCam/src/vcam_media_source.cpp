@@ -123,6 +123,12 @@ public:
         *state = running_ ? MF_STREAM_STATE_RUNNING : MF_STREAM_STATE_STOPPED;
         return S_OK;
     }
+    HRESULT GetAttributes(IMFAttributes** attributes) {
+        if (!attributes) return E_POINTER;
+        *attributes = nullptr;
+        if (!attributes_) return MF_E_SHUTDOWN;
+        return attributes_.CopyTo(attributes);
+    }
     HRESULT STDMETHODCALLTYPE RequestSample(IUnknown* token) override {
         if (!running_) return MF_E_INVALIDREQUEST;
         if (!events_) return MF_E_SHUTDOWN;
@@ -156,8 +162,9 @@ public:
         return events_->QueueEventParamUnk(MEMediaSample, GUID_NULL, S_OK, sample.Get());
     }
 
-    HRESULT Start() {
+    HRESULT Start(IMFMediaType* mediaType) {
         if (!events_) return MF_E_SHUTDOWN;
+        if (!mediaType) return E_INVALIDARG;
         running_ = true;
         nextSampleTime_ = MFGetSystemTime();
         return QueueEvent(MEStreamStarted, GUID_NULL, S_OK, nullptr);
@@ -302,7 +309,7 @@ public:
         if (FAILED(hr = typeHandler->GetCurrentMediaType(&currentType))) return hr;
 
         if (FAILED(hr = events_->QueueEventParamUnk(
-            wasStarted_ ? MEUpdatedStream : MENewStream, GUID_NULL, S_OK, stream_.Get()))) return hr;
+            streamSelected_ ? MEUpdatedStream : MENewStream, GUID_NULL, S_OK, stream_.Get()))) return hr;
         if (FAILED(hr = stream_->Start(currentType.Get()))) return hr;
 
         PROPVARIANT startTime;
@@ -313,7 +320,7 @@ public:
         PropVariantClear(&startTime);
         if (SUCCEEDED(hr)) {
             state_ = State::Started;
-            wasStarted_ = true;
+            streamSelected_ = true;
         }
         return hr;
     }
@@ -322,6 +329,7 @@ public:
         if (state_ != State::Started) return MF_E_INVALID_STATE_TRANSITION;
         if (stream_) stream_->Stop();
         if (presentation_) presentation_->DeselectStream(0);
+        streamSelected_ = false;
         state_ = State::Stopped;
         return QueueEvent(MESourceStopped, GUID_NULL, S_OK, nullptr);
     }
@@ -332,7 +340,7 @@ private:
     ComPtr<IMFAttributes> sourceAttributes_;
     ComPtr<IMFPresentationDescriptor> presentation_;
     ComPtr<GemVirtualCameraStream> stream_;
-    bool wasStarted_ = false;
+    bool streamSelected_ = false;
     State state_ = State::Invalid;
 };
 
