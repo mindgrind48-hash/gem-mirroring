@@ -196,11 +196,6 @@ static std::atomic<uint64_t> sFrames{0}, sBytes{0}, sDropped{0}, sDecodeNsSum{0}
 static std::atomic<int> sW{0}, sH{0}, sCodec{0}, sStreamRot{0}, sHw{0}, sConnected{0}, sFps{0};
 static std::atomic<double> sOneWayMs{-1}, sRttMs{-1};
 static std::atomic<bool> gRecord{false};
-static std::atomic<bool> gVirtualCameraPublishing{false};
-static gemm::vcam::SharedFrame gVirtualCameraFrame;
-static Microsoft::WRL::ComPtr<IMFVirtualCamera> gVirtualCamera;
-static bool gMediaFoundationStarted = false;
-static bool gIsSessionWorker = false;
 static std::atomic<uint8_t> gTargetFps{60};
 static std::atomic<uint32_t> gTargetBitrateKbps{20000};
 static std::atomic<bool> gPreferHevc{false};
