@@ -73,6 +73,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path 'wbuild/Release/ScreenShareReceiver.exe')) { throw 'Receiver executable was not created.' }
 
+      - name: Build native Media Foundation virtual camera source
+        shell: pwsh
+        run: |
+          cmake -S windows/GemMirroring.VirtualCam -B vcambuild
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build vcambuild --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path 'vcambuild/Release/GemMirroring.VirtualCam.dll')) { throw 'Media Foundation source DLL was not created.' }
+
       - name: Package complete Windows x64 folder
         shell: pwsh
         run: |
@@ -86,6 +95,9 @@ jobs:
           # iproxy and its UCRT64 runtime DLLs provide the USB-C/usbmux port bridge.
           Copy-Item "$env:USBBIN/iproxy.exe" 'dist/ScreenShareReceiver/'
           Get-ChildItem "$env:USBBIN" -Filter '*.dll' | Copy-Item -Destination 'dist/ScreenShareReceiver/' -Force
+          Copy-Item 'vcambuild/Release/GemMirroring.VirtualCam.dll' 'dist/ScreenShareReceiver/'
+          Copy-Item 'windows/GemMirroring.VirtualCam/Register-GemMirroringVirtualCamera.ps1' 'dist/ScreenShareReceiver/'
+          Copy-Item 'windows/GemMirroring.VirtualCam/Unregister-GemMirroringVirtualCamera.ps1' 'dist/ScreenShareReceiver/'
           Copy-Item 'windows/README.txt' 'dist/ScreenShareReceiver/'
           @'
           Third-party USB transport:
