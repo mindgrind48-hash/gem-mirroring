@@ -21,8 +21,8 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 | DouWan screen-mirroring feature | Current state in ReplayKit baseline | Implementation / acceptance target |
 |---|---|---|
 | Plug-and-play wireless discovery | Implemented | Bonjour discovery on the same LAN; connection errors and reconnect status must be visible. |
-| USB wired mirroring | Not implemented | USB-C data connection using an explicit, supportable iOS transport. Windows must detect phone attach/detach and connect without requiring Wi-Fi/hotspot. |
-| Automatic wired/wireless hybrid mode | Not implemented | Prefer USB when healthy; automatically fall back to Wi-Fi and return to USB without duplicate sessions or lost state. |
+| USB wired mirroring | Implemented as a prototype: ReplayKit extension NWListener on device TCP 5005; Windows auto-starts bundled iproxy to localhost 5505; depends on Apple Mobile Device Service | Physical validation still required on the target iPhone/Windows PC/cable. |
+| Automatic wired/wireless hybrid mode | USB and Bonjour Wi-Fi run together; an arriving USB connection replaces Wi-Fi; Wi-Fi discovery remains live for fallback | Test USB insertion/removal and repeated switching on hardware; there is one active display session at present. |
 | H.264 mirroring | Implemented | Preserve VideoToolbox H.264 path and cross-language framing tests. |
 | H.265/HEVC mirroring | Implemented in sender/receiver; Windows Codec menu can prefer HEVC | Negotiate capability and test on the target iPhone and Windows decoder. The reference changelog says HEVC wireless support was added for newer devices. |
 | Resolution controls (native / 1080p / 1440p / 2K / 4K where genuinely possible) | Not implemented as user settings | Negotiate a supported output size; do not upscale and call it 4K. Display actual source and output dimensions. |
@@ -64,8 +64,8 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 
 ### Stage 3 — USB and hybrid transport
 - Investigate an iOS-compatible USB-C transport that does not depend on private display APIs.
-- Prototype usbmuxd/Apple Mobile Device Service tunnelling or a documented USB-network fallback.
-- Add USB connect/disconnect detection, priority and Wi-Fi failover.
+- ReplayKit extension USB listener and Windows bundled iproxy bridge added; Apple Mobile Device Service prerequisite documented.
+- USB can pre-empt Wi-Fi; Bonjour remains active for fallback. Physically test attach/detach, reconnect and repeated mode switching.
 - Test the exact iPhone 17 Pro Max / Windows 11 combination and cable types.
 
 ### Stage 4 — Multiple devices and virtual camera
