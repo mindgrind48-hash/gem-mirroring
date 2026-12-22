@@ -64,3 +64,8 @@ The Windows receiver Help menu includes this setup, and the full steps are in [O
 The ReplayKit broadcast extension now listens for a local TCP connection on device port 5005 while keeping Bonjour Wi-Fi discovery active. The Windows package starts the bundled `iproxy.exe` helper on localhost port 5505 and forwards it to the iPhone's port 5005. When a valid USB stream arrives, it takes priority over an existing Wi-Fi stream; if the USB connection drops, the iPhone's Bonjour browser remains available for Wi-Fi reconnection.
 
 **Windows prerequisite:** install Apple's **Apple Devices** app or iTunes so Apple Mobile Device Service is present. The bundled `iproxy` comes from the official libusbmuxd project and is distributed with its runtime DLLs and third-party notice. Use a data-capable USB cable and unlock/trust the PC on the iPhone. This USB route has not yet been physically tested with the target phone and PC.
+
+
+## Phone app audio to Windows
+
+The ReplayKit extension now forwards the phone's **app audio** as bounded PCM S16LE packets. The Windows receiver plays the stream through the default Windows audio output with WASAPI and resamples through FFmpeg's libswresample. Use the receiver's Audio menu (or **A**) to mute/unmute it. Microphone forwarding is intentionally not enabled in this build. This path is awaiting CI and hardware validation.
