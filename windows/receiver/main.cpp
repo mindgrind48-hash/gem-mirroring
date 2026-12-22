@@ -447,10 +447,20 @@ static void handleConnection(SOCKET s, const char* transport) {
 }
 
 static void netThread() {
+  WSADATA data{};
+  if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+    setStatus("Winsock startup failed.");
+    return;
+  }
   SOCKET l = socket(AF_INET, SOCK_STREAM, 0);
+  if (l == INVALID_SOCKET) {
+    setStatus("Could not create Wi-Fi listener socket.");
+    WSACleanup();
+    return;
+  }
   int one = 1; setsockopt(l, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
   sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons(kPort);
-  if (bind(l, (sockaddr*)&a, sizeof a) != 0 || listen(l, 1) != 0) { setStatus("cannot listen on port 5005 (in use?)"); return; }
+  if (bind(l, (sockaddr*)&a, sizeof a) != 0 || listen(l, 1) != 0) { setStatus("cannot listen on port 5005 (in use?)"); closesocket(l); WSACleanup(); return; }
   advertiseBonjour();
   while (!gQuit) {
     setStatus("waiting for iPhone on " + localIps() + " port " + std::to_string(kPort));
@@ -467,6 +477,7 @@ static void netThread() {
     }
   }
   closesocket(l);
+  WSACleanup();
 }
 
 static std::string receiverDirectory() {
