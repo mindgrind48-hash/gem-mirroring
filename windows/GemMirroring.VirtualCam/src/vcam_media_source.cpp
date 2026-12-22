@@ -11,6 +11,7 @@
 #include <mfvirtualcamera.h>
 #include <ks.h>
 #include <ksmedia.h>
+#include <ksproxy.h>
 #include <wrl.h>
 #include <wrl/implements.h>
 #include <atomic>
@@ -65,12 +66,11 @@ public:
         if (FAILED(hr = attributes_->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, 1))) return hr;
         if (FAILED(hr = attributes_->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, 1))) return hr; // Color frame source
 
-        ComPtr<IMFAttributes> descriptorAttributes;
-        if (FAILED(hr = descriptor_->GetAttributes(&descriptorAttributes))) return hr;
-        if (FAILED(hr = descriptorAttributes->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE))) return hr;
-        if (FAILED(hr = descriptorAttributes->SetUINT32(MF_DEVICESTREAM_STREAM_ID, kStreamId))) return hr;
-        if (FAILED(hr = descriptorAttributes->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, 1))) return hr;
-        if (FAILED(hr = descriptorAttributes->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, 1))) return hr;
+        // IMFStreamDescriptor itself inherits IMFAttributes; set stream attributes directly.
+        if (FAILED(hr = descriptor_->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE))) return hr;
+        if (FAILED(hr = descriptor_->SetUINT32(MF_DEVICESTREAM_STREAM_ID, kStreamId))) return hr;
+        if (FAILED(hr = descriptor_->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, 1))) return hr;
+        if (FAILED(hr = descriptor_->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, 1))) return hr;
         return S_OK;
     }
 

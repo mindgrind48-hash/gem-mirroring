@@ -23,6 +23,7 @@ target_link_libraries(GemMirroring.VirtualCam PRIVATE
   mfplat
   mfuuid
   mfsensorgroup
+  ksproxy
 )
 
 set_target_properties(GemMirroring.VirtualCam PROPERTIES
