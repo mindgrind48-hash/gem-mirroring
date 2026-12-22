@@ -96,6 +96,22 @@ jobs:
           Get-ChildItem 'dist/ScreenShareReceiver'
           if ((Get-Item 'GemMirroring-Windows-x64.zip').Length -lt 1000000) { throw 'Windows package unexpectedly small.' }
 
+      - name: Smoke-test receiver startup
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path 'dist/ScreenShareReceiver/ScreenShareReceiver.exe').Path
+          $working = Split-Path $exe
+          $process = Start-Process -FilePath $exe -WorkingDirectory $working -PassThru
+          try {
+            Start-Sleep -Seconds 5
+            $process.Refresh()
+            if ($process.HasExited) { throw "Receiver exited during startup with code $($process.ExitCode)." }
+            Write-Host "Receiver remained running after startup."
+          }
+          finally {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+          }
+
       - name: Upload Windows x64 package
         uses: actions/upload-artifact@v4
         with:
