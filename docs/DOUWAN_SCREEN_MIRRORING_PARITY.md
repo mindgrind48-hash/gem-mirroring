@@ -24,11 +24,11 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 | USB wired mirroring | Not implemented | USB-C data connection using an explicit, supportable iOS transport. Windows must detect phone attach/detach and connect without requiring Wi-Fi/hotspot. |
 | Automatic wired/wireless hybrid mode | Not implemented | Prefer USB when healthy; automatically fall back to Wi-Fi and return to USB without duplicate sessions or lost state. |
 | H.264 mirroring | Implemented | Preserve VideoToolbox H.264 path and cross-language framing tests. |
-| H.265/HEVC mirroring | Implemented in sender/receiver | Negotiate capability and test on the target iPhone and Windows decoder. The reference changelog says HEVC wireless support was added for newer devices. |
+| H.265/HEVC mirroring | Implemented in sender/receiver; Windows Codec menu can prefer HEVC | Negotiate capability and test on the target iPhone and Windows decoder. The reference changelog says HEVC wireless support was added for newer devices. |
 | Resolution controls (native / 1080p / 1440p / 2K / 4K where genuinely possible) | Not implemented as user settings | Negotiate a supported output size; do not upscale and call it 4K. Display actual source and output dimensions. |
-| Frame-rate controls (30 / 60 / 120 where supported) | Not implemented as user settings | Negotiate the cap, measure delivered FPS, and expose device/API limitations. Never promise 120 FPS when ReplayKit does not deliver it. |
-| Low-latency mode | Partially implemented | Bound queues, avoid B-frame reordering, adapt bitrate, expose end-to-end estimates and frame drops. Publish measured results by transport and quality preset. |
-| Simultaneous play, record and charge | Recording UI and MP4 remux path added; Windows build pending. Charging requires wired transport, which is not implemented | Verify MP4 playback on real streams. Wired mirroring must be implemented before charging-while-casting can be claimed. |
+| Frame-rate controls (30 / 60 / 120 where supported) | Windows Quality menu negotiates 30/60/120 FPS caps with the iPhone encoder | Verify delivered FPS on hardware; 120 is a requested cap only and depends on what ReplayKit actually supplies. |
+| Low-latency mode | Partially implemented | Bound queues, avoid B-frame reordering, negotiate 8/20/40 Mbps bitrate, expose metrics and frame drops. Adaptive bitrate and measured end-to-end latency remain. |
+| Simultaneous play, record and charge | Recording menu/F9 and MP4 remux path added; raw fallback retained. Wired charging remains unavailable until USB mirroring exists | Verify MP4 playback on real streams. Wired mirroring must be implemented before charging-while-casting can be claimed. |
 | Video rotation | Keyboard shortcut and visible View menu | Persist per-device preference. |
 | Crop / fit / stretch / original / zoom | Keyboard shortcuts and visible View menu | Persist per-device preferences. |
 | Hidden control bar | Hide/show receiver menu bar via H and View menu | Validate usability in real receiver session. |
@@ -56,8 +56,8 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 - Reconnect/status feedback and per-device settings persistence still to implement.
 
 ### Stage 2 — Quality and performance
-- Quality presets with negotiated resolution, frame-rate cap and bitrate.
-- H.264/HEVC negotiation and graceful fallback.
+- Resolution selection (not yet implemented), negotiated 30/60/120 FPS caps and 8/20/40 Mbps bitrate presets (code added).
+- H.264/HEVC negotiation and user preference (code added), plus graceful fallback.
 - Adaptive bitrate/queue pressure handling.
 - Performance overlay: actual resolution, measured FPS, throughput, RTT, estimated latency, decode mode and dropped frames.
 - Test target iPhone and Windows PC; report measurements rather than marketing claims.
