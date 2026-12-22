@@ -25,3 +25,13 @@ Limits in this baseline:
 - Video only; no audio forwarding.
 - No pairing or encryption. Use a trusted private network.
 - No OBS virtual camera integration.
+
+
+USB-C connection (hybrid mode):
+- Install Apple's Apple Devices app or iTunes; Windows must have Apple Mobile Device Service running.
+- Connect the iPhone with a data-capable USB cable and unlock it. Accept the Trust prompt if shown.
+- The receiver package includes iproxy.exe and its runtime DLLs. It automatically starts the bridge from localhost TCP 5505 to the iPhone's TCP port 5005.
+- In the iPhone ScreenShare broadcast extension, the USB listener and Bonjour Wi-Fi discovery run together. A valid USB session takes priority; after USB disconnect, Wi-Fi discovery can reconnect.
+- If iproxy cannot start, Wi-Fi mirroring remains available. Restart the receiver after installing/updating Apple Devices.
+
+The USB path uses libusbmuxd (LGPL-2.1-or-later); see USB-THIRD-PARTY-NOTICES.txt in the ZIP. USB support is implemented but still needs a real cable/device test on the target Windows PC.
