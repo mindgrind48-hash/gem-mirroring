@@ -691,7 +691,6 @@ static void handleMenuCommand(HWND h, UINT command) {
         L"OBS must remain open. This workaround uses OBS's virtual camera driver; Gem Mirroring does not yet install its own Windows virtual-camera driver.",
         L"Mirrored screen to OBS Virtual Camera", MB_OK | MB_ICONINFORMATION);
       break;
-      break;
   }
   renderNow();
 }
