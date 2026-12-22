@@ -6,6 +6,8 @@ Gem Mirroring / ScreenShare Receiver — Windows 11 x64
 4. Open ScreenShare on the iPhone, tap Start mirroring, choose ScreenShare, then tap Start Broadcast.
 5. Keep the iPhone and PC on the same Wi-Fi/LAN. PC Ethernet + iPhone Wi-Fi works when both are on the same router.
 
+Menu controls: View (rotate, scale, zoom, fullscreen), Recording, Quality (30/60/120 FPS and 8/20/40 Mbps), Codec (H.264 / HEVC preference). Quality and codec changes apply after reconnecting the iPhone broadcast. The displayed FPS remains the measured rate, not the requested cap.
+
 Keyboard controls:
 - F11 or Enter: fullscreen
 - M: change scale mode (fit / stretch / crop / original)
