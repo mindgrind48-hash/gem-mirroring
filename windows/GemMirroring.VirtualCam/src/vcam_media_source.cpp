@@ -1,5 +1,8 @@
-#define WIN32_LEAN_AND_MEAN
+#define DllGetClassObject DllGetClassObject_WindowsHeaderDeclaration
+#define DllCanUnloadNow DllCanUnloadNow_WindowsHeaderDeclaration
 #include <windows.h>
+#undef DllGetClassObject
+#undef DllCanUnloadNow
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
