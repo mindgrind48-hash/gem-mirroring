@@ -717,12 +717,40 @@ static size_t activeSessionCountLocked() {
   return gSessionWorkers.size();
 }
 
+static void rejectAtSessionLimit(SOCKET client) {
+  // Drain the phone's initial HELLO before sending BYE. Closing a TCP socket with
+  // unread inbound bytes can produce an RST and discard the rejection packet.
+  char discard[4096];
+  const ULONGLONG deadline = GetTickCount64() + 1000;
+  bool receivedAny = false;
+  while (GetTickCount64() < deadline) {
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(client, &readable);
+    timeval wait{0, 50000};
+    const int ready = select(0, &readable, nullptr, nullptr, &wait);
+    if (ready <= 0) {
+      if (receivedAny) break;
+      continue;
+    }
+    const int got = recv(client, discard, sizeof(discard), 0);
+    if (got <= 0) break;
+    receivedAny = true;
+  }
+  const bool sent = sendMsg(client, ss::Type::Bye,
+                            ss::encode(ss::Bye{2, "The current build supports two simultaneous phone sessions."}));
+  if (sent) {
+    shutdown(client, SD_SEND);
+    Sleep(25);
+  }
+  closesocket(client);
+}
+
 static bool spawnSessionWorker(SOCKET client, const char* transport) {
   std::lock_guard<std::mutex> guard(gWorkerM);
   const size_t active = activeSessionCountLocked();
   if (active >= 2) {
-    sendMsg(client, ss::Type::Bye, ss::encode(ss::Bye{2, "The current build supports two simultaneous phone sessions."}));
-    closesocket(client);
+    rejectAtSessionLimit(client);
     setStatus("Two phone sessions are already active; rejected another connection.");
     return false;
   }
