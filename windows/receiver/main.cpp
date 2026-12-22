@@ -1298,15 +1298,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR commandLine, int) {
     std::thread at(audioThread), dt(decoderThread);
     std::thread session([inheritedSocket, inheritedTransport]() {
       handleConnection(inheritedSocket, inheritedTransport.c_str());
-      setStatus("Phone disconnected.");
-      if (inheritedTransport == "USB") {
-        // Closing the USB session window releases the worker process, allowing
-        // the parent hub to resume iproxy polling and accept a later USB session.
-        PostMessage(gWnd, WM_CLOSE, 0, 0);
-      } else {
-        setStatus("Phone disconnected. Close this window or start another phone session from the hub.");
-        PostMessage(gWnd, WM_APP + 1, 0, 0);
-      }
+      setStatus("Phone disconnected. Returning the session slot to the hub.");
+      // Release the child process when its stream ends. The hub can then accept
+      // a reconnect without keeping stale windows counted against the two-device cap.
+      PostMessage(gWnd, WM_CLOSE, 0, 0);
     });
     while (GetMessage(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessage(&msg); }
     gQuit = true; gQcv.notify_all();
