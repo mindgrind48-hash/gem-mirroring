@@ -691,8 +691,9 @@ static void updateTitle(HWND h) {
   if (sConnected) {
     uint64_t dc = sDecodeCount.load(); double dms = dc ? double(sDecodeNsSum.load()) / double(dc) / 1e6 : 0;
     double ow = sOneWayMs.load();
-    snprintf(b, sizeof b, "ScreenShare | %dx%d %s %s | %.1f fps | %.1f Mbps | decode %.1f ms | net~%s ms | dropped %llu%s",
-             sW.load(), sH.load(), sCodec.load() == 1 ? "H.264" : "HEVC", sHw ? "HW(D3D11VA)" : "SW", fps, mbps, dms,
+    snprintf(b, sizeof b, "ScreenShare | %dx%d %s %s | %.1f fps | %.1f Mbps | cap %u FPS / %u Mbps | decode %.1f ms | net~%s ms | dropped %llu%s",
+             sW.load(), sH.load(), sCodec.load() == 1 ? "H.264" : "HEVC", sHw ? "HW(D3D11VA)" : "SW", fps, mbps,
+             unsigned(gTargetFps.load()), unsigned(gTargetBitrateKbps.load() / 1000), dms,
              ow >= 0 ? std::to_string(ow).substr(0, 5).c_str() : "?", (unsigned long long)sDropped.load(), gRecord ? " | REC" : "");
   } else { std::lock_guard<std::mutex> g(gStatusM); snprintf(b, sizeof b, "ScreenShare | %s", gStatus.c_str()); }
   SetWindowTextA(h, b);
