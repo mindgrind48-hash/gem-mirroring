@@ -772,6 +772,8 @@ static bool spawnSessionWorker(SOCKET client, const char* transport) {
   CloseHandle(writePipe);
   CloseHandle(readPipe);
   CloseHandle(process.hThread);
+  // Give the child time to consume WSAPROTOCOL_INFO and materialize its socket handle.
+  Sleep(250);
   closesocket(client);
 
   if (!pipeOk) {
