@@ -177,3 +177,46 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
+
+      - name: Archive unsigned iOS device app
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project GemMirroring.xcodeproj \
+            -scheme GemMirroring \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            -archivePath build/GemMirroring-unsigned.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package and verify unsigned IPA
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          APP_PATH="build/GemMirroring-unsigned.xcarchive/Products/Applications/GemMirroring.app"
+          EXT_PATH="$APP_PATH/PlugIns/BroadcastUploadExtension.appex"
+          test -d "$APP_PATH"
+          test -d "$EXT_PATH"
+          plutil -lint "$APP_PATH/Info.plist" "$EXT_PATH/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")" = "com.gemmirroring.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PATH/Info.plist")" = "com.gemmirroring.app.BroadcastUploadExtension"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PATH/Info.plist")" = "com.apple.broadcast-services-upload"
+          rm -rf build/ipa-staging
+          mkdir -p build/ipa-staging/Payload
+          ditto "$APP_PATH" build/ipa-staging/Payload/GemMirroring.app
+          cd build/ipa-staging
+          ditto -c -k --sequesterRsrc --keepParent Payload ../GemMirroring-unsigned.ipa
+          cd ..
+          test -s GemMirroring-unsigned.ipa
+          unzip -l GemMirroring-unsigned.ipa | grep -F "Payload/GemMirroring.app/PlugIns/BroadcastUploadExtension.appex/Info.plist"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GemMirroring-unsigned-IPA
+          path: ios/build/GemMirroring-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
