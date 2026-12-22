@@ -26,6 +26,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -56,6 +57,10 @@ struct Nv12 { int w = 0, h = 0; std::vector<uint8_t> y, uv; };
 
 static std::atomic<bool> gQuit{false};
 static std::mutex gSessionM;
+static std::mutex gWorkerM;
+static std::vector<HANDLE> gSessionWorkers;
+static HANDLE gUsbWorkerProcess = nullptr;
+static std::atomic<bool> gUsbSessionActive{false};
 static std::mutex gAudioM;
 static std::deque<std::vector<uint8_t>> gAudioQueue;
 static std::atomic<int> gAudioSampleRate{48000};
@@ -689,6 +694,132 @@ static void handleConnection(SOCKET s, const char* transport) {
   sConnected = 0; closesocket(s);
 }
 
+static void pruneSessionWorkersLocked() {
+  for (auto it = gSessionWorkers.begin(); it != gSessionWorkers.end();) {
+    HANDLE process = *it;
+    if (process == gUsbWorkerProcess) {
+      ++it;
+      continue;
+    }
+    if (WaitForSingleObject(process, 0) == WAIT_OBJECT_0) {
+      CloseHandle(process);
+      it = gSessionWorkers.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+static size_t activeSessionCountLocked() {
+  pruneSessionWorkersLocked();
+  return gSessionWorkers.size();
+}
+
+static bool spawnSessionWorker(SOCKET client, const char* transport) {
+  std::lock_guard<std::mutex> guard(gWorkerM);
+  const size_t active = activeSessionCountLocked();
+  if (active >= 2) {
+    sendMsg(client, ss::Type::Bye, ss::encode(ss::Bye{2, "The current build supports two simultaneous phone sessions."}));
+    closesocket(client);
+    setStatus("Two phone sessions are already active; rejected another connection.");
+    return false;
+  }
+
+  SECURITY_ATTRIBUTES security{};
+  security.nLength = sizeof(security);
+  security.bInheritHandle = TRUE;
+  HANDLE readPipe = nullptr, writePipe = nullptr;
+  if (!CreatePipe(&readPipe, &writePipe, &security, 0)) {
+    closesocket(client);
+    setStatus("Could not create the multi-device session handoff pipe.");
+    return false;
+  }
+  SetHandleInformation(writePipe, HANDLE_FLAG_INHERIT, 0);
+
+  char module[MAX_PATH] = {};
+  DWORD moduleLength = GetModuleFileNameA(nullptr, module, MAX_PATH);
+  if (moduleLength == 0 || moduleLength >= MAX_PATH) {
+    CloseHandle(readPipe); CloseHandle(writePipe); closesocket(client);
+    setStatus("Could not locate the receiver executable for another phone session.");
+    return false;
+  }
+
+  const int transportId = (transport && strcmp(transport, "USB") == 0) ? 1 : 0;
+  std::string command = "\"" + std::string(module) + "\" --session-worker " +
+                        std::to_string(reinterpret_cast<uintptr_t>(readPipe)) + " " +
+                        std::to_string(transportId);
+  std::vector<char> mutableCommand(command.begin(), command.end());
+  mutableCommand.push_back('\0');
+
+  STARTUPINFOA startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessA(module, mutableCommand.data(), nullptr, nullptr, TRUE, 0,
+                      nullptr, receiverDirectory().c_str(), &startup, &process)) {
+    CloseHandle(readPipe); CloseHandle(writePipe); closesocket(client);
+    setStatus("Could not launch a separate window for this phone.");
+    return false;
+  }
+
+  WSAPROTOCOL_INFO protocolInfo{};
+  int duplicateResult = WSADuplicateSocketA(client, process.dwProcessId, &protocolInfo);
+  DWORD written = 0;
+  bool pipeOk = duplicateResult == 0 &&
+                WriteFile(writePipe, &protocolInfo, DWORD(sizeof(protocolInfo)), &written, nullptr) &&
+                written == sizeof(protocolInfo);
+  CloseHandle(writePipe);
+  CloseHandle(readPipe);
+  CloseHandle(process.hThread);
+  closesocket(client);
+
+  if (!pipeOk) {
+    TerminateProcess(process.hProcess, 1);
+    CloseHandle(process.hProcess);
+    setStatus("Could not hand the phone connection to its own receiver window.");
+    return false;
+  }
+
+  gSessionWorkers.push_back(process.hProcess);
+  if (transportId == 1) {
+    gUsbWorkerProcess = process.hProcess;
+    gUsbSessionActive = true;
+  }
+  setStatus("Active phone windows: " + std::to_string(gSessionWorkers.size()) + " / 2");
+  return true;
+}
+
+static bool isSessionWorker(LPSTR commandLine) {
+  return commandLine && strstr(commandLine, "--session-worker") != nullptr;
+}
+
+static bool readWorkerSocket(LPSTR commandLine, SOCKET& socketOut, std::string& transportOut) {
+  std::istringstream arguments(commandLine ? commandLine : "");
+  std::string flag;
+  unsigned long long pipeValue = 0;
+  int transportId = 0;
+  if (!(arguments >> flag >> pipeValue >> transportId) || flag != "--session-worker") return false;
+
+  HANDLE pipe = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(pipeValue));
+  WSAPROTOCOL_INFO protocolInfo{};
+  DWORD received = 0;
+  const BOOL readOk = ReadFile(pipe, &protocolInfo, DWORD(sizeof(protocolInfo)), &received, nullptr);
+  CloseHandle(pipe);
+  if (!readOk || received != sizeof(protocolInfo)) return false;
+
+  WSADATA data{};
+  if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
+  socketOut = WSASocket(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO,
+                        &protocolInfo, 0, WSA_FLAG_OVERLAPPED);
+  if (socketOut == INVALID_SOCKET) {
+    WSACleanup();
+    return false;
+  }
+  transportOut = transportId == 1 ? "USB" : "Wi-Fi";
+  int one = 1;
+  setsockopt(socketOut, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+  return true;
+}
+
 static void netThread() {
   WSADATA data{};
   if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
@@ -712,12 +843,7 @@ static void netThread() {
     SOCKET c = accept(l, nullptr, nullptr);
     if (c == INVALID_SOCKET) continue;
     setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof one);
-    {
-      std::unique_lock<std::mutex> sessionLock(gSessionM);
-      { std::lock_guard<std::mutex> g(gQm); gQ.clear(); }
-      gNeedKey = true;
-      handleConnection(c, "Wi-Fi");
-    }
+    spawnSessionWorker(c, "Wi-Fi");
   }
   closesocket(l);
   WSACleanup();
@@ -784,6 +910,24 @@ static void usbThread() {
   }
 
   while (!gQuit) {
+    if (gUsbSessionActive.load()) {
+      HANDLE usbProcess = nullptr;
+      {
+        std::lock_guard<std::mutex> guard(gWorkerM);
+        usbProcess = gUsbWorkerProcess;
+      }
+      if (usbProcess && WaitForSingleObject(usbProcess, 300) == WAIT_OBJECT_0) {
+        std::lock_guard<std::mutex> guard(gWorkerM);
+        if (gUsbWorkerProcess == usbProcess) {
+          CloseHandle(gUsbWorkerProcess);
+          gSessionWorkers.erase(std::remove(gSessionWorkers.begin(), gSessionWorkers.end(), usbProcess), gSessionWorkers.end());
+          gUsbWorkerProcess = nullptr;
+          gUsbSessionActive = false;
+        }
+      }
+      continue;
+    }
+
     SOCKET client = connectIproxyLoopback();
     if (client == INVALID_SOCKET) {
       Sleep(1000);
@@ -805,21 +949,11 @@ static void usbThread() {
       continue;
     }
 
-    // The phone listener prioritizes a newly attached USB session and closes its
-    // current Wi-Fi connection. The old receiver loop unwinds, then this thread
-    // takes the shared decoder session lock and becomes the active USB transport.
-    std::unique_lock<std::mutex> sessionLock(gSessionM);
     if (gQuit) {
       closesocket(client);
       break;
     }
-    setStatus("USB phone tunnel connected.");
-    {
-      std::lock_guard<std::mutex> g(gQm);
-      gQ.clear();
-    }
-    gNeedKey = true;
-    handleConnection(client, "USB");
+    spawnSessionWorker(client, "USB");
   }
 
   WSACleanup();
@@ -1140,24 +1274,45 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   return DefWindowProc(h, m, w, l);
 }
 
-int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int) {
+int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR commandLine, int) {
+  SOCKET inheritedSocket = INVALID_SOCKET;
+  std::string inheritedTransport;
+  const bool workerMode = isSessionWorker(commandLine);
+  if (workerMode && !readWorkerSocket(commandLine, inheritedSocket, inheritedTransport)) {
+    MessageBoxA(nullptr, "Could not receive the phone network session.", "ScreenShare", MB_ICONERROR);
+    return 2;
+  }
+
   WNDCLASSA wc{}; wc.lpfnWndProc = wndProc; wc.hInstance = hi; wc.lpszClassName = "SSRecv"; wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
   RegisterClassA(&wc);
   gMainMenu = buildMainMenu();
-  gWnd = CreateWindowA("SSRecv", "ScreenShare", WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 700, nullptr, nullptr, hi, nullptr);
+  gWnd = CreateWindowA("SSRecv", workerMode ? "ScreenShare | Phone session" : "ScreenShare | Device hub", WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 700, nullptr, nullptr, hi, nullptr);
   if (gWnd) setControlsVisible(gWnd, true);
   if (!gR.init(gWnd)) { MessageBoxA(nullptr, "Direct3D 11 initialisation failed.", "ScreenShare", MB_ICONERROR); return 1; }
   SetTimer(gWnd, 1, 500, nullptr);
   gLastT = nowNs();
-  std::thread nt(netThread), ut(usbThread), at(audioThread), dt(decoderThread);
   MSG msg;
-  while (GetMessage(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessage(&msg); }
-  gQuit = true; gQcv.notify_all();
-  nt.join(); ut.join(); at.join(); dt.join();
-  if (gIproxyProcess) {
-    TerminateProcess(gIproxyProcess, 0);
-    CloseHandle(gIproxyProcess);
-    gIproxyProcess = nullptr;
+  if (workerMode) {
+    std::thread at(audioThread), dt(decoderThread);
+    std::thread session([inheritedSocket, inheritedTransport]() {
+      handleConnection(inheritedSocket, inheritedTransport.c_str());
+      setStatus("Phone disconnected. Close this window to end the session.");
+      PostMessage(gWnd, WM_APP + 1, 0, 0);
+    });
+    while (GetMessage(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessage(&msg); }
+    gQuit = true; gQcv.notify_all();
+    session.join(); at.join(); dt.join();
+    WSACleanup();
+  } else {
+    std::thread nt(netThread), ut(usbThread);
+    while (GetMessage(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessage(&msg); }
+    gQuit = true; gQcv.notify_all();
+    nt.join(); ut.join();
+    if (gIproxyProcess) {
+      TerminateProcess(gIproxyProcess, 0);
+      CloseHandle(gIproxyProcess);
+      gIproxyProcess = nullptr;
+    }
   }
   return 0;
 }
