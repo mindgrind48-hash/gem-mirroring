@@ -28,10 +28,10 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 | Resolution controls (native / 1080p / 1440p / 2K / 4K where genuinely possible) | Not implemented as user settings | Negotiate a supported output size; do not upscale and call it 4K. Display actual source and output dimensions. |
 | Frame-rate controls (30 / 60 / 120 where supported) | Not implemented as user settings | Negotiate the cap, measure delivered FPS, and expose device/API limitations. Never promise 120 FPS when ReplayKit does not deliver it. |
 | Low-latency mode | Partially implemented | Bound queues, avoid B-frame reordering, adapt bitrate, expose end-to-end estimates and frame drops. Publish measured results by transport and quality preset. |
-| Simultaneous play, record and charge | Recording exists as F9 raw H.264/HEVC stream copy; charging is only possible when using a wired connection | Add clear recording UI and playable container output. Wired mirroring must be implemented before charging-while-casting can be claimed. |
-| Video rotation | Implemented in Windows receiver (R shortcut) | Keep a visible menu control and persist per-device preference. |
-| Crop / fit / stretch / original / zoom | Implemented in Windows receiver (M shortcut and mouse wheel) | Expose visible controls and persist per-device preferences. |
-| Hidden control bar | Not implemented as a UI feature | Add a compact toolbar with a hide/show toggle and keyboard shortcut. |
+| Simultaneous play, record and charge | Recording UI and MP4 remux path added; Windows build pending. Charging requires wired transport, which is not implemented | Verify MP4 playback on real streams. Wired mirroring must be implemented before charging-while-casting can be claimed. |
+| Video rotation | Keyboard shortcut and visible View menu | Persist per-device preference. |
+| Crop / fit / stretch / original / zoom | Keyboard shortcuts and visible View menu | Persist per-device preferences. |
+| Hidden control bar | Hide/show receiver menu bar via H and View menu | Validate usability in real receiver session. |
 | Control iPhone from PC | Not implemented | Investigate the documented Bluetooth peripheral route. Show explicit compatibility status; do not fake touch injection where iOS blocks it. |
 | Keyboard/mouse mobile gaming | DouWan lists this for Android wired only | Not part of the iPhone implementation. Android sender/control support requires a separate Android port. |
 | Multi-device mirroring | Not implemented; receiver currently serves a single active stream | Support 2 devices initially, with isolated session/decoder/render state. Only raise the cap after memory and performance testing. The marketing page says 128 in one section, while its plan comparison says 2 Free / 10 VIP; use 2 as the first verified target. |
@@ -50,10 +50,10 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 - Do not replace this with the experimental ScreenCaptureKit/JPEG path.
 
 ### Stage 1 — Receiver usability and recording
-- Visible receiver toolbar and hide/show control.
-- Visible rotation, fit/crop/stretch/original and zoom controls.
-- Recording start/stop UI, status and a standard playable recording container.
-- Reconnect/status feedback and per-device settings persistence.
+- Visible receiver menu controls and hide/show control bar (added; Windows build validation in progress).
+- Visible rotation, fit/crop/stretch/original and zoom controls (added; Windows build validation in progress).
+- F9/menu recording to MP4 with raw H.264/HEVC fallback (added; actual media playback still needs validation).
+- Reconnect/status feedback and per-device settings persistence still to implement.
 
 ### Stage 2 — Quality and performance
 - Quality presets with negotiated resolution, frame-rate cap and bitrate.
