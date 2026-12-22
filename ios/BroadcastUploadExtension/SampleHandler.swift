@@ -21,6 +21,9 @@ class SampleHandler: RPBroadcastSampleHandler {
     private var forceKey = true
     private var session: VTCompressionSession?
     private var encW = 0, encH = 0
+    private var targetFPS = 60
+    private var targetBitrate = 20_000_000
+    private var lastOutputPTS = CMTime.invalid
     private var rotation: UInt8 = 0
     private var sentRotation: UInt8 = 255
     private var paramSets = Data()
@@ -70,7 +73,7 @@ class SampleHandler: RPBroadcastSampleHandler {
     private func sendHello() {
         var w = ByteWriter()
         w.u8(0); w.u16(1); w.u16(1); w.u8(3)
-        w.u16(0); w.u16(0); w.u8(60)
+        w.u16(0); w.u16(0); w.u8(120)  // advertise the highest requested cap; receiver chooses a safe target
         let name = Array(UIDevice.current.name.utf8.prefix(255))
         w.u8(UInt8(name.count)); w.bytes(Data(name))
         send(.hello, payload: w.data)
@@ -103,8 +106,20 @@ class SampleHandler: RPBroadcastSampleHandler {
     private func handle(type: UInt8, payload: Data) {
         switch type {
         case MsgType.helloAck.rawValue:
-            var r = ByteReader(payload); _ = r.u8(); let codec = r.u8()
-            useHEVC = (codec == 2); acked = true
+            var r = ByteReader(payload)
+            _ = r.u8()
+            let codec = r.u8()
+            _ = r.u16()  // width zero means preserve native screen dimensions
+            _ = r.u16()
+            let negotiatedFPS = Int(r.u8())
+            let bitrateKbps = Int(r.u32())
+            lock.lock()
+            useHEVC = (codec == 2)
+            targetFPS = max(1, min(120, negotiatedFPS == 0 ? 60 : negotiatedFPS))
+            targetBitrate = max(1_000_000, min(80_000_000, bitrateKbps == 0 ? 20_000_000 : bitrateKbps * 1000))
+            lastOutputPTS = .invalid
+            acked = true
+            lock.unlock()
         case MsgType.ping.rawValue:
             var r = ByteReader(payload); let t1 = r.u64(); let t2 = nowNs()
             var w = ByteWriter(); w.u64(t1); w.u64(t2); w.u64(nowNs())
@@ -120,8 +135,20 @@ class SampleHandler: RPBroadcastSampleHandler {
     // MARK: capture + encode
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
         guard sampleBufferType == .video, acked, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        lock.lock(); let backlog = pending; var key = forceKey; lock.unlock()
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        lock.lock()
+        let backlog = pending
+        var key = forceKey
+        let fpsCap = targetFPS
+        let minimumFrameInterval = 1.0 / Double(max(1, fpsCap))
+        let previousPTS = lastOutputPTS
+        lock.unlock()
         if backlog >= 3 && !key { return }  // PC/network is behind: drop the frame instead of buffering it
+        if previousPTS.isValid {
+            let elapsed = CMTimeGetSeconds(CMTimeSubtract(pts, previousPTS))
+            if elapsed > 0 && elapsed + 0.0005 < minimumFrameInterval { return }
+        }
+        lock.lock(); lastOutputPTS = pts; lock.unlock()
 
         if let n = CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber {
             switch CGImagePropertyOrientation(rawValue: n.uint32Value) ?? .up {
@@ -140,7 +167,6 @@ class SampleHandler: RPBroadcastSampleHandler {
         if key { lock.lock(); forceKey = false; lock.unlock() }
         key = false
         lock.lock(); pending += 1; lock.unlock()
-        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let capNs = nowNs()
         let st = VTCompressionSessionEncodeFrame(s, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid,
                                                  frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, sb in
@@ -159,13 +185,17 @@ class SampleHandler: RPBroadcastSampleHandler {
                                          encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil,
                                          outputCallback: nil, refcon: nil, compressionSessionOut: &s) == noErr, let sess = s else { return }
         func set(_ k: CFString, _ v: CFTypeRef) { VTSessionSetProperty(sess, key: k, value: v) }
-        let bitrate = 20_000_000
+        lock.lock()
+        let bitrate = targetBitrate
+        let fps = targetFPS
+        let hevc = useHEVC
+        lock.unlock()
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)
-        set(kVTCompressionPropertyKey_ProfileLevel, useHEVC ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel)
+        set(kVTCompressionPropertyKey_ProfileLevel, hevc ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel)
         set(kVTCompressionPropertyKey_AverageBitRate, bitrate as CFNumber)
         set(kVTCompressionPropertyKey_DataRateLimits, [bitrate * 2 / 8, 1] as CFArray)
-        set(kVTCompressionPropertyKey_ExpectedFrameRate, 60 as CFNumber)
+        set(kVTCompressionPropertyKey_ExpectedFrameRate, fps as CFNumber)
         set(kVTCompressionPropertyKey_MaxKeyFrameInterval, 120 as CFNumber)
         VTCompressionSessionPrepareToEncodeFrames(sess)
         session = sess; encW = w; encH = h; configSent = false
