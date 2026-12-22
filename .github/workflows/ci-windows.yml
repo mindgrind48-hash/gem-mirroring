@@ -42,7 +42,7 @@ jobs:
       - name: Build protocol library and tests
         shell: pwsh
         run: |
-          cmake -S protocol -B pbuild -G 'Visual Studio 17 2022' -A x64
+          cmake -S protocol -B pbuild
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build pbuild --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -52,7 +52,7 @@ jobs:
       - name: Build Windows H.264/HEVC receiver
         shell: pwsh
         run: |
-          cmake -S windows/receiver -B wbuild -G 'Visual Studio 17 2022' -A x64 -DFFMPEG_DIR="$env:FFROOT"
+          cmake -S windows/receiver -B wbuild -DFFMPEG_DIR="$env:FFROOT"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build wbuild --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
