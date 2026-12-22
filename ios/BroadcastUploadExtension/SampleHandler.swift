@@ -264,34 +264,65 @@ class SampleHandler: RPBroadcastSampleHandler {
         let asbd = asbdPointer.pointee
         let channels = Int(asbd.mChannelsPerFrame)
         let sampleRate = Int(asbd.mSampleRate.rounded())
-        let bytesPerFrame = Int(asbd.mBytesPerFrame)
-
-        let signed16 = (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0
+        let sourceBytesPerFrame = Int(asbd.mBytesPerFrame)
+        let isInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0
+        let isLinearPCM = asbd.mFormatID == kAudioFormatLinearPCM
+        let isSigned16 = isLinearPCM
+            && (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0
             && (asbd.mFormatFlags & kAudioFormatFlagIsPacked) != 0
-            && (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0
             && asbd.mBitsPerChannel == 16
-            && asbd.mFormatID == kAudioFormatLinearPCM
+        let isFloat32 = isLinearPCM
+            && (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+            && asbd.mBitsPerChannel == 32
 
-        guard signed16, (channels == 1 || channels == 2),
+        guard isInterleaved, (channels == 1 || channels == 2),
               sampleRate >= 8000, sampleRate <= 96000,
-              bytesPerFrame == channels * 2 else {
+              (isSigned16 || isFloat32) else {
             return
         }
 
-        let byteCount = CMBlockBufferGetDataLength(blockBuffer)
-        guard byteCount > 0,
-              byteCount <= 128 * 1024,
-              byteCount % bytesPerFrame == 0 else { return }
-        let frameCount = byteCount / bytesPerFrame
+        let sourceSampleBytes = isSigned16 ? 2 : 4
+        guard sourceBytesPerFrame == channels * sourceSampleBytes else { return }
+        let sourceByteCount = CMBlockBufferGetDataLength(blockBuffer)
+        guard sourceByteCount > 0,
+              sourceByteCount <= 256 * 1024,
+              sourceByteCount % sourceBytesPerFrame == 0 else { return }
+
+        let frameCount = sourceByteCount / sourceBytesPerFrame
         guard frameCount > 0, frameCount <= 8192 else { return }
 
-        var pcm = Data(count: byteCount)
-        let copyStatus = pcm.withUnsafeMutableBytes { destination -> OSStatus in
+        var source = Data(count: sourceByteCount)
+        let copyStatus = source.withUnsafeMutableBytes { destination -> OSStatus in
             guard let base = destination.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
-            return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: byteCount, destination: base)
+            return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: sourceByteCount, destination: base)
         }
         guard copyStatus == noErr else { return }
 
+        // Normalize common ReplayKit Float32 PCM to interleaved signed 16-bit PCM.
+        // The wire format stays explicitly S16LE regardless of the source ASBD.
+        let pcm: Data
+        if isSigned16 {
+            pcm = source
+        } else {
+            var converted = Data(count: frameCount * channels * MemoryLayout<Int16>.size)
+            source.withUnsafeBytes { sourceBytes in
+                converted.withUnsafeMutableBytes { destinationBytes in
+                    guard let input = sourceBytes.baseAddress?.assumingMemoryBound(to: Float.self),
+                          let output = destinationBytes.baseAddress?.assumingMemoryBound(to: Int16.self) else { return }
+                    let sampleCount = frameCount * channels
+                    for index in 0..<sampleCount {
+                        let value = max(-1.0, min(1.0, input[index]))
+                        let scaled = value < 0
+                            ? value * Float(Int16.min * -1)
+                            : value * Float(Int16.max)
+                        output[index] = Int16(max(Float(Int16.min), min(Float(Int16.max), scaled.rounded())))
+                    }
+                }
+            }
+            pcm = converted
+        }
+
+        let bytesPerFrame = channels * 2
         let signature = "\(sampleRate):\(channels):16"
         if audioConfigSignature != signature {
             var config = ByteWriter()
