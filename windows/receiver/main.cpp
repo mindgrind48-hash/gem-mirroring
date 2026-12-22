@@ -547,6 +547,8 @@ static void handleConnection(SOCKET s, const char* transport) {
   std::ofstream rec; bool recWaitKey = false;
   std::string recRawPath, recMp4Path;
   sConnected = 1; sFrames = 0; sDropped = 0; sBytes = 0; sDecodeCount = 0; sDecodeNsSum = 0; sOneWayMs = -1;
+  gAudioConfigured = false;
+  { std::lock_guard<std::mutex> guard(gAudioM); gAudioQueue.clear(); }
   uint64_t lastRx = nowNs();
   setStatus(std::string("connected over ") + transport);
   while (!gQuit) {
@@ -578,6 +580,40 @@ static void handleConnection(SOCKET s, const char* transport) {
           a.bitrateKbps = gTargetBitrateKbps.load();
           codec = a.codec; sendMsg(s, ss::Type::HelloAck, ss::encode(a));
           setStatus(std::string("sender: ") + h->name + " over " + transport);
+          break;
+        }
+        case ss::Type::AudioConfig: {
+          if (fr.payload.size() != 9 || fr.payload[0] != 1) { stop = true; break; } // PCM S16LE only
+          const uint32_t rate = (uint32_t(fr.payload[1]) << 24) | (uint32_t(fr.payload[2]) << 16) |
+                                (uint32_t(fr.payload[3]) << 8) | uint32_t(fr.payload[4]);
+          const uint8_t channels = fr.payload[5];
+          const uint8_t bits = fr.payload[6];
+          const uint16_t align = uint16_t((uint16_t(fr.payload[7]) << 8) | fr.payload[8]);
+          if (rate < 8000 || rate > 96000 || (channels != 1 && channels != 2) ||
+              bits != 16 || align != channels * 2) { stop = true; break; }
+          gAudioSampleRate = int(rate);
+          gAudioChannels = int(channels);
+          gAudioConfigured = true;
+          setStatus("Phone app audio connected.");
+          break;
+        }
+        case ss::Type::AudioFrame: {
+          if (!gAudioConfigured || fr.payload.size() < 12) { stop = true; break; }
+          const uint32_t frames = (uint32_t(fr.payload[8]) << 24) | (uint32_t(fr.payload[9]) << 16) |
+                                  (uint32_t(fr.payload[10]) << 8) | uint32_t(fr.payload[11]);
+          const int channels = gAudioChannels.load();
+          const size_t expected = size_t(frames) * size_t(channels) * 2;
+          const size_t bytes = fr.payload.size() - 12;
+          if (frames == 0 || frames > 8192 || expected != bytes || bytes > 128 * 1024) { stop = true; break; }
+          std::vector<uint8_t> pcm(fr.payload.begin() + 12, fr.payload.end());
+          {
+            std::lock_guard<std::mutex> guard(gAudioM);
+            if (gAudioQueue.size() >= 32) {
+              gAudioQueue.pop_front();
+              gAudioDropped++;
+            }
+            gAudioQueue.push_back(std::move(pcm));
+          }
           break;
         }
         case ss::Type::VideoConfig: {
@@ -641,6 +677,8 @@ static void handleConnection(SOCKET s, const char* transport) {
     if (!recRawPath.empty()) remuxRecordingToMp4(recRawPath, recMp4Path);
   }
   gRecord = false;
+  gAudioConfigured = false;
+  { std::lock_guard<std::mutex> guard(gAudioM); gAudioQueue.clear(); }
   sConnected = 0; closesocket(s);
 }
 
@@ -901,7 +939,8 @@ enum : UINT {
   IDM_RES_2K,
   IDM_RES_4K,
   IDM_HELP_SHORTCUTS,
-  IDM_HELP_OBS
+  IDM_HELP_OBS,
+  IDM_AUDIO_MUTE
 };
 
 static HMENU gMainMenu = nullptr;
@@ -946,6 +985,10 @@ static HMENU buildMainMenu() {
   AppendMenuW(codec, MF_STRING, IDM_CODEC_H264, L"Prefer H.264");
   AppendMenuW(codec, MF_STRING, IDM_CODEC_HEVC, L"Prefer H.265 / HEVC");
   AppendMenuW(root, MF_POPUP, (UINT_PTR)codec, L"&Codec");
+
+  HMENU audio = CreatePopupMenu();
+  AppendMenuW(audio, MF_STRING, IDM_AUDIO_MUTE, L"Mute / Unmute phone app audio    A");
+  AppendMenuW(root, MF_POPUP, (UINT_PTR)audio, L"&Audio");
 
   HMENU help = CreatePopupMenu();
   AppendMenuW(help, MF_STRING, IDM_HELP_SHORTCUTS, L"Keyboard shortcuts");
@@ -994,8 +1037,13 @@ static void handleMenuCommand(HWND h, UINT command) {
         L"T: always on top\\n"
         L"F9: start / stop recording\\n"
         L"H: show / hide this control bar\\n"
+        L"A: mute / unmute phone app audio\\n"
         L"Quality, resolution and codec choices apply to the next connection",
         L"Gem Mirroring controls", MB_OK | MB_ICONINFORMATION);
+      break;
+    case IDM_AUDIO_MUTE:
+      gAudioMuted = !gAudioMuted.load();
+      CheckMenuItem(GetSubMenu(gMainMenu, 3), IDM_AUDIO_MUTE, MF_BYCOMMAND | (gAudioMuted ? MF_CHECKED : MF_UNCHECKED));
       break;
     case IDM_HELP_OBS:
       MessageBoxW(h,
@@ -1041,10 +1089,11 @@ static void updateTitle(HWND h) {
   if (sConnected) {
     uint64_t dc = sDecodeCount.load(); double dms = dc ? double(sDecodeNsSum.load()) / double(dc) / 1e6 : 0;
     double ow = sOneWayMs.load();
-    snprintf(b, sizeof b, "ScreenShare | %dx%d %s %s | %.1f fps | %.1f Mbps | cap %u FPS / %u Mbps | decode %.1f ms | net~%s ms | dropped %llu%s",
+    snprintf(b, sizeof b, "ScreenShare | %dx%d %s %s | %.1f fps | %.1f Mbps | cap %u FPS / %u Mbps | decode %.1f ms | net~%s ms | dropped %llu%s | audio %s",
              sW.load(), sH.load(), sCodec.load() == 1 ? "H.264" : "HEVC", sHw ? "HW(D3D11VA)" : "SW", fps, mbps,
              unsigned(gTargetFps.load()), unsigned(gTargetBitrateKbps.load() / 1000), dms,
-             ow >= 0 ? std::to_string(ow).substr(0, 5).c_str() : "?", (unsigned long long)sDropped.load(), gRecord ? " | REC" : "");
+             ow >= 0 ? std::to_string(ow).substr(0, 5).c_str() : "?", (unsigned long long)sDropped.load(), gRecord ? " | REC" : "",
+             gAudioConfigured ? (gAudioMuted ? "MUTED" : "ON") : "OFF");
   } else { std::lock_guard<std::mutex> g(gStatusM); snprintf(b, sizeof b, "ScreenShare | %s", gStatus.c_str()); }
   SetWindowTextA(h, b);
 }
@@ -1064,6 +1113,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       else if (w == '0') { gR.zoom = 1; gR.userRot = 0; gR.mode = 0; }
       else if (w == 'T') { gTop = !gTop; SetWindowPos(h, gTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); }
       else if (w == 'H') setControlsVisible(h, !gControlsVisible);
+      else if (w == 'A') gAudioMuted = !gAudioMuted.load();
       else if (w == VK_F9) gRecord = !gRecord.load();
       renderNow(); return 0;
     case WM_DESTROY: gQuit = true; PostQuitMessage(0); return 0;
@@ -1080,11 +1130,11 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int) {
   if (!gR.init(gWnd)) { MessageBoxA(nullptr, "Direct3D 11 initialisation failed.", "ScreenShare", MB_ICONERROR); return 1; }
   SetTimer(gWnd, 1, 500, nullptr);
   gLastT = nowNs();
-  std::thread nt(netThread), ut(usbThread), dt(decoderThread);
+  std::thread nt(netThread), ut(usbThread), at(audioThread), dt(decoderThread);
   MSG msg;
   while (GetMessage(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessage(&msg); }
   gQuit = true; gQcv.notify_all();
-  nt.join(); ut.join(); dt.join();
+  nt.join(); ut.join(); at.join(); dt.join();
   if (gIproxyProcess) {
     TerminateProcess(gIproxyProcess, 0);
     CloseHandle(gIproxyProcess);
