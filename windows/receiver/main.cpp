@@ -22,6 +22,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <mutex>
@@ -68,6 +69,7 @@ static std::atomic<int> gAudioChannels{2};
 static std::atomic<bool> gAudioConfigured{false};
 static std::atomic<bool> gAudioMuted{false};
 static std::atomic<uint64_t> gAudioDropped{0};
+static std::string receiverDirectory();
 static HANDLE gIproxyProcess = nullptr;
 static bool gUsbBridgeAvailable = false;
 static std::mutex gQm; static std::condition_variable gQcv; static std::deque<Item> gQ;
@@ -834,7 +836,7 @@ static void netThread() {
   }
   int one = 1; setsockopt(l, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
   sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons(kPort);
-  if (bind(l, (sockaddr*)&a, sizeof a) != 0 || listen(l, 1) != 0) { setStatus("cannot listen on port 5005 (in use?)"); closesocket(l); WSACleanup(); return; }
+  if (bind(l, (sockaddr*)&a, sizeof a) != 0 || listen(l, 8) != 0) { setStatus("cannot listen on port 5005 (in use?)"); closesocket(l); WSACleanup(); return; }
   advertiseBonjour();
   while (!gQuit) {
     setStatus("waiting for iPhone on " + localIps() + " port " + std::to_string(kPort));
@@ -1296,8 +1298,15 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR commandLine, int) {
     std::thread at(audioThread), dt(decoderThread);
     std::thread session([inheritedSocket, inheritedTransport]() {
       handleConnection(inheritedSocket, inheritedTransport.c_str());
-      setStatus("Phone disconnected. Close this window to end the session.");
-      PostMessage(gWnd, WM_APP + 1, 0, 0);
+      setStatus("Phone disconnected.");
+      if (inheritedTransport == "USB") {
+        // Closing the USB session window releases the worker process, allowing
+        // the parent hub to resume iproxy polling and accept a later USB session.
+        PostMessage(gWnd, WM_CLOSE, 0, 0);
+      } else {
+        setStatus("Phone disconnected. Close this window or start another phone session from the hub.");
+        PostMessage(gWnd, WM_APP + 1, 0, 0);
+      }
     });
     while (GetMessage(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessage(&msg); }
     gQuit = true; gQcv.notify_all();
