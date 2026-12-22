@@ -62,7 +62,7 @@ Multi-device:
 Mirrored-screen webcam workflow:
 - Use OBS Window Capture to capture the ScreenShare receiver window, then start OBS Virtual Camera and select that camera in Zoom/Discord/Teams.
 - This is the mirrored phone screen, not the phone's front/rear camera.
-- A native Gem Mirroring Media Foundation virtual-camera driver is not implemented.
+- A native Media Foundation source prototype is included in this package. Run Register-GemMirroringVirtualCamera.ps1 as Administrator once, then open a connected phone-session window and choose Virtual Camera → Start / Stop Gem Mirroring Screen. It appears as "Gem Mirroring Screen" in camera apps. This first implementation publishes a 720p fitted output; it has compiled in CI but still requires testing in OBS/Zoom/Discord on the target PC.
 
 Not implemented yet:
 - Dedicated Bluetooth Audio transport route separate from ReplayKit TCP app-audio.
