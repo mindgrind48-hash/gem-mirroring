@@ -30,12 +30,12 @@ The iOS workflow checks that both app and extension binaries are present, valida
 
 ## Current scope and limitations
 
-- Wi-Fi/LAN only; USB-C/usbmuxd transport is not implemented.
-- Video only; app audio and microphone forwarding are not implemented.
+- Wi-Fi/LAN mirroring is implemented. A USB/usbmuxd bridge prototype is in the Windows package; it still needs physical-device verification.
+- ReplayKit app-audio to WASAPI playback is implemented in code and has passed the Windows compile; the iOS audio change still awaits its own CI build and physical testing. Microphone forwarding is not included.
 - The TCP stream is not encrypted or paired. Use only on a trusted private network.
-- No OBS virtual camera or Windows Media Foundation virtual-camera integration in this baseline.
+- OBS Window Capture → OBS Virtual Camera is documented as a workaround for publishing the mirrored screen. A native Gem Mirroring Media Foundation virtual-camera driver is not implemented yet.
 - The iPhone must explicitly start each ReplayKit broadcast. Protected/DRM content may be unavailable to ReplayKit.
-- Bonjour currently connects the extension to the first discovered receiver; a multi-PC selection flow is not implemented.
+- Bonjour currently connects the extension to the first discovered receiver; the Windows receiver still handles one active phone stream at a time.
 
 ## Verification policy
 
