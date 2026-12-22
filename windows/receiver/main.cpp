@@ -650,7 +650,7 @@ static void handleConnection(SOCKET s, const char* transport) {
             std::string dir = std::string(up ? up : ".") + "\\Videos\\ScreenShare"; free(up);
             CreateDirectoryA((std::string(dir.substr(0, dir.rfind('\\')))).c_str(), nullptr); CreateDirectoryA(dir.c_str(), nullptr);
             SYSTEMTIME st; GetLocalTime(&st); char fn[64];
-            snprintf(fn, sizeof fn, "\\%04d%02d%02d-%02d%02d%02d.%s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, codec == ss::Codec::H264 ? "h264" : "hevc");
+            snprintf(fn, sizeof fn, "\\%04d%02d%02d-%02d%02d%02d-pid%lu.%s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, GetCurrentProcessId(), codec == ss::Codec::H264 ? "h264" : "hevc");
             recRawPath = dir + fn;
             recMp4Path = recRawPath.substr(0, recRawPath.find_last_of('.')) + ".mp4";
             rec.open(recRawPath, std::ios::binary); recWaitKey = true;
