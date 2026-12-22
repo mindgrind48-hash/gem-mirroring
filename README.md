@@ -40,3 +40,8 @@ The iOS workflow checks that both app and extension binaries are present, valida
 ## Verification policy
 
 The source repository's latest `release-v0.1` run (`51054309686`) passed its Windows, iOS and release jobs. Its iOS log shows macOS 26.7.3, Xcode 26.6, and the iOS 26.5 SDK; the generated IPA included the `BroadcastExt.appex`. The owner reports a successful real-device test on iOS 27.3. This port must pass its own CI before its artifacts are called ready; the CI build alone is not a substitute for an end-to-end test.
+
+
+## Screen-mirroring feature parity
+
+See [DOUWAN_SCREEN_MIRRORING_PARITY.md](docs/DOUWAN_SCREEN_MIRRORING_PARITY.md) for the feature-by-feature comparison, staged implementation and verification criteria. This work targets DouWan's phone **screen mirroring** product only; it excludes the separate DouWan Camera phone-camera product.
