@@ -398,6 +398,9 @@ struct Renderer {
 static Renderer gR; static bool gFull = false, gTop = false; static WINDOWPLACEMENT gPrev{sizeof(WINDOWPLACEMENT)};
 static uint64_t gLastFrames = 0, gLastBytes = 0, gLastT = 0;
 
+static void toggleFullscreen(HWND h);
+static void renderNow();
+
 enum : UINT {
   IDM_VIEW_SCALE = 41001,
   IDM_VIEW_ROTATE,
