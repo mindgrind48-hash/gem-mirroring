@@ -52,3 +52,8 @@ See [DOUWAN_SCREEN_MIRRORING_PARITY.md](docs/DOUWAN_SCREEN_MIRRORING_PARITY.md) 
 The Windows receiver now has a View menu for scale mode, rotation, zoom, reset and fullscreen, plus a Recording menu. Press **H** to hide/show the menu bar, **F9** to start/stop recording, **M** to cycle fit/stretch/crop/original, **R** to rotate and use the mouse wheel to zoom. Recordings are remuxed to MP4 when FFmpeg can parse the stream; the raw H.264/HEVC stream is kept as a fallback if remuxing fails.
 
 The receiver's **Quality** menu negotiates 30/60/120 FPS caps and 8/20/40 Mbps bitrate on the next connection. The **Codec** menu can prefer H.264 or H.265/HEVC. The window title shows requested caps alongside measured FPS/throughput; 120 FPS is not guaranteed by iOS.
+
+
+## Mirrored screen in OBS / Zoom / Discord
+
+The Windows receiver Help menu includes this setup, and the full steps are in [OBS_VIRTUAL_CAMERA.md](docs/OBS_VIRTUAL_CAMERA.md). This uses OBS Window Capture + OBS Virtual Camera to publish the mirrored phone **screen**; it does not add phone-camera capture.

@@ -35,7 +35,7 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 | Control iPhone from PC | Not implemented | Investigate the documented Bluetooth peripheral route. Show explicit compatibility status; do not fake touch injection where iOS blocks it. |
 | Keyboard/mouse mobile gaming | DouWan lists this for Android wired only | Not part of the iPhone implementation. Android sender/control support requires a separate Android port. |
 | Multi-device mirroring | Not implemented; receiver currently serves a single active stream | Support 2 devices initially, with isolated session/decoder/render state. Only raise the cap after memory and performance testing. The marketing page says 128 in one section, while its plan comparison says 2 Free / 10 VIP; use 2 as the first verified target. |
-| Mirrored-screen virtual webcam for OBS / Zoom / Discord | Not implemented | Add a Windows virtual camera whose frames come from the mirrored phone screen. This is not the separate phone-camera product. |
+| Mirrored-screen virtual webcam for OBS / Zoom / Discord | OBS Window Capture → OBS Virtual Camera workflow and in-app Help instructions added; native Gem Windows virtual-camera driver not implemented | The OBS path publishes the mirrored receiver window (not the phone camera). A native Media Foundation virtual-camera driver remains a later task. |
 | Audio to PC | Not implemented in this baseline | Add synchronized audio transport and Windows playback. Evaluate the reference's newer Bluetooth Audio option separately from the existing TCP video stream. |
 | Hardware decoding | D3D11VA attempted with FFmpeg software fallback | Add decoder diagnostics and a setting/guide; never disable a user's GPU globally. |
 | Android screen mirroring / no USB debugging | Not implemented | Separate Android sender project and compatibility tests. The no-USB-debug claim applies to Android, not iPhone. |
@@ -71,7 +71,7 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 ### Stage 4 — Multiple devices and virtual camera
 - Two independent receiver sessions with separate decoders and windows.
 - Load-test the two-device limit and define a safe supported cap.
-- Windows Media Foundation virtual camera exposing the mirrored phone screen feed to OBS/Zoom/Discord.
+- Native Windows Media Foundation virtual camera exposing the mirrored phone screen feed to OBS/Zoom/Discord (the documented OBS Window Capture workaround is available in the meantime).
 - Verify camera consumers and multiple simultaneous viewers.
 
 ### Stage 5 — iPhone control and audio
