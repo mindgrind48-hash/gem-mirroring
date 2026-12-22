@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "windows/receiver/**"
+      - "scripts/**"
       - "windows/README.txt"
       - "protocol/**"
       - ".github/workflows/ci-windows.yml"
