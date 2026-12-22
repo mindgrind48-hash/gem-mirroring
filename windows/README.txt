@@ -35,3 +35,11 @@ USB-C connection (hybrid mode):
 - If iproxy cannot start, Wi-Fi mirroring remains available. Restart the receiver after installing/updating Apple Devices.
 
 The USB path uses libusbmuxd (LGPL-2.1-or-later); see USB-THIRD-PARTY-NOTICES.txt in the ZIP. USB support is implemented but still needs a real cable/device test on the target Windows PC.
+
+
+Phone audio:
+- The receiver accepts ReplayKit app audio and plays it through the default Windows output device using WASAPI.
+- Use the Audio menu or press A to mute/unmute.
+- This build forwards app audio, not microphone audio.
+- The stream is PCM S16LE over the existing TCP transport; no cloud/audio account is used.
+- Audio is still awaiting end-to-end device testing. If the Windows output device format is unsupported, audio remains unavailable while video mirroring continues.
