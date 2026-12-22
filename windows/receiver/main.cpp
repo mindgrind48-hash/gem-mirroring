@@ -785,7 +785,7 @@ class BluetoothHidDevice {
 
           try {
             const auto& characteristic = report.mouse ? mouseReport_ : keyboardReport_;
-            if (characteristic.SubscribedClients().Size() == 0) continue;
+            // NotifyValueAsync safely returns a GATT status when no phone is subscribed.
             characteristic.NotifyValueAsync(makeGattBuffer(report.bytes)).get();
           } catch (const winrt::hresult_error& e) {
             setStatus("Bluetooth HID report failed: " + winrt::to_string(e.message()));
@@ -974,8 +974,9 @@ class BluetoothHidDevice {
     addReportReference(keyboardReport_, 0x01);
     addReportReference(mouseReport_, 0x02);
     keyboardReport_.SubscribedClientsChanged([this](auto const&, auto const&) {
-      setStatus(keyboardReport_.SubscribedClients().Size() > 0
-        ? "iPhone paired to Bluetooth HID. Click the receiver window and use its mouse/keyboard."
+      const auto clients = keyboardReport_.SubscribedClients();
+      setStatus(clients.First().HasCurrent()
+        ? "iPhone subscribed to Bluetooth HID. Click the receiver window and use its mouse/keyboard."
         : "Bluetooth HID is advertising. Pair the PC from iPhone Settings → Bluetooth.");
     });
 
@@ -1704,7 +1705,7 @@ static void handleMenuCommand(HWND h, UINT command) {
     case IDM_CONTROL_BLE_STATUS: {
       const int support = gBlePeripheralSupported.load();
       const wchar_t* message = support > 0
-        ? L"This PC's Bluetooth adapter reports BLE peripheral-role support. The HID keyboard/mouse service is not enabled in this build yet. iPhone control needs the HID-over-GATT pairing implementation and a physical-device test."
+        ? L"This PC's adapter supports BLE peripheral mode. The receiver includes an experimental HID-over-GATT keyboard/mouse service. Select Help → Start / Stop iPhone keyboard and mouse control, then pair this PC from iPhone Settings → Bluetooth. An actual iPhone test is still required."
         : support == 0
           ? L"This PC's default Bluetooth adapter does not report BLE peripheral-role support. DouWan's iPhone mouse/keyboard control requires Windows Bluetooth peripheral mode. A compatible BLE adapter may be needed."
           : L"Bluetooth capability detection is still running or could not query the adapter. Check that Bluetooth is enabled and Windows has a supported adapter.";
