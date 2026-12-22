@@ -7,7 +7,6 @@ add_library(GemMirroring.VirtualCam SHARED
 
 target_compile_features(GemMirroring.VirtualCam PRIVATE cxx_std_20)
 target_compile_definitions(GemMirroring.VirtualCam PRIVATE
-  WIN32_LEAN_AND_MEAN
   NOMINMAX
   UNICODE
   _UNICODE
