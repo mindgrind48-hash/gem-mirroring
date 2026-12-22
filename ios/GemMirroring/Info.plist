@@ -29,18 +29,23 @@
     </dict>
     <key>UIBackgroundModes</key>
     <array>
-        <string>audio</string>
         <string>screen-capture</string>
-    </array>
-    <key>NSLocalNetworkUsageDescription</key>
-    <string>Gem Mirroring discovers and streams locally to your Windows 11 PC over your local network.</string>
-    <key>NSBonjourServices</key>
-    <array>
-        <string>_gemmirror._tcp</string>
+        <string>audio</string>
     </array>
     <key>NSCameraUsageDescription</key>
-    <string>Gem Mirroring uses the iPhone cameras only when Phone Camera Studio mode is active.</string>
+    <string>Gem Mirroring uses the iPhone cameras when 4K PC Webcam mode or QR pairing is active.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Gem Mirroring captures microphone audio when enabled for mirroring or Phone Camera Studio.</string>
+    <string>Gem Mirroring captures microphone audio for screen mirroring and 4K PC Webcam mode.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Gem Mirroring discovers and streams locally to your Windows 11 PC over your local network.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>Gem Mirroring saves snapshots and recordings locally when requested.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Gem Mirroring mirrors your iPhone display to your local Windows 11 PC via ScreenCaptureKit.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_mirrorcast._tcp</string>
+        <string>_mirrorcast._udp</string>
+    </array>
 </dict>
 </plist>

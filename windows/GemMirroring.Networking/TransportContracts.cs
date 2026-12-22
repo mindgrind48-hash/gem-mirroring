@@ -1,32 +1,28 @@
-using GemMirroring.Core.Protocol;
-
 namespace GemMirroring.Networking;
+
+public static class McstPorts
+{
+    public const int UsbDeviceTcpPort = 55555;
+    public const int WifiHostTcpPort = 55556;
+    public const int UdpDiscoveryPort = 55557;
+    public const int HttpMjpegPort = 18080;
+    public const string UsbmuxdHost = "127.0.0.1";
+    public const int UsbmuxdPort = 27015;
+    public const int MaxConcurrentSockets = 128;
+}
 
 public enum TransportKind
 {
-    UsbTcp,
-    WifiTcp,
-    WifiUdp
+    UsbUsbmuxd,
+    WifiTcp
 }
 
-public enum TransportState
+public enum UsbmuxdServiceState
 {
-    Disconnected,
-    Connecting,
-    Connected,
-    Degraded,
-    Switching
+    NotRunning,
+    ListeningNoDevices,
+    DevicesAttached,
+    Connected
 }
 
-/// <summary>
-/// Genuine transport abstraction to be implemented by USB usbmuxd and Wi-Fi TLS/UDP engines in Milestone 4.
-/// </summary>
-public interface IGemmTransport : IAsyncDisposable
-{
-    TransportKind Kind { get; }
-    TransportState State { get; }
-
-    Task ConnectAsync(CancellationToken cancellationToken);
-    Task SendPacketAsync(GemmPacketHeader header, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken);
-    Task DisconnectAsync(CancellationToken cancellationToken);
-}
+public sealed record UsbmuxdDeviceInfo(int DeviceId, string SerialNumber, string ConnectionType);

@@ -1,19 +1,7 @@
-using Microsoft.UI.Xaml;
+using System.Windows;
 
 namespace GemMirroring.UI;
 
 public partial class App : Application
 {
-    private Window? _mainWindow;
-
-    public App()
-    {
-        InitializeComponent();
-    }
-
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
-    {
-        _mainWindow = new MainWindow();
-        _mainWindow.Activate();
-    }
 }

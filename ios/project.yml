@@ -2,7 +2,7 @@ name: GemMirroring
 options:
   bundleIdPrefix: com.gemmirroring
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "27.0"
 
 packages:
   GemMirroringProtocol:
@@ -11,7 +11,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "2.0.0"
     CURRENT_PROJECT_VERSION: "1"
 
 targets:
@@ -20,39 +20,34 @@ targets:
     platform: iOS
     sources:
       - path: GemMirroring
+        excludes:
+          - "Info.plist"
+          - "*.entitlements"
       - path: PhoneCameraStudio
-    info:
-      path: GemMirroring/Info.plist
-    entitlements:
-      path: GemMirroring/GemMirroring.entitlements    dependencies:
+    dependencies:
       - package: GemMirroringProtocol
-      - target: BroadcastUploadExtension
+    scheme:
+      testTargets:
+        - GemMirroringTests
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app
-        TARGETED_DEVICE_FAMILY: "1,2"
-
-  BroadcastUploadExtension:
-    type: app-extension
-    platform: iOS
-    sources:
-      - path: BroadcastUploadExtension
-    info:
-      path: BroadcastUploadExtension/Info.plist
-    entitlements:
-      path: BroadcastUploadExtension/BroadcastUploadExtension.entitlements
-    dependencies:
-      - package: GemMirroringProtocol
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app.BroadcastUploadExtension
+        PRODUCT_NAME: GemMirroring
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: GemMirroring/Info.plist
+        CODE_SIGN_ENTITLEMENTS: GemMirroring/GemMirroring.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
 
   GemMirroringTests:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - path: Shared/Tests/GemMirroringProtocolTests
+      - path: Tests
     dependencies:
       - target: GemMirroring
       - package: GemMirroringProtocol
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"

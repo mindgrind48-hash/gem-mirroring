@@ -16,6 +16,8 @@ ios/Shared/.swiftpm/
 bin/
 obj/
 out/
+dist/
+artifacts/
 x64/
 x86/
 ARM64/
@@ -29,8 +31,6 @@ ARM64/
 *.exe
 *.msix
 *.appx
-windows/GemMirroring.Native/build/
-windows/GemMirroring.VirtualCam/build/
 TestResults/
 *.trx
 

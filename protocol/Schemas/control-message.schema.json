@@ -1,128 +1,58 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/mindgrind48-hash/gem-mirroring/protocol/Schemas/control-message.schema.json",
-  "title": "GEMM v1 Control Message Envelope",
+  "title": "MCST v2 Bidirectional Control Command",
   "type": "object",
-  "additionalProperties": false,
-  "required": ["protocolVersion", "messageId", "type", "timestampMicros", "payload"],
+  "additionalProperties": true,
+  "required": ["command"],
   "properties": {
-    "protocolVersion": {
-      "type": "string",
-      "const": "1.0"
-    },
-    "messageId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 64
-    },
-    "sessionId": {
-      "type": ["string", "null"],
-      "maxLength": 64
-    },
-    "timestampMicros": {
-      "type": "integer",
-      "minimum": 0
-    },
-    "type": {
+    "command": {
       "type": "string",
       "enum": [
-        "hello",
-        "hello_ack",
-        "pair_request",
-        "pair_response",
-        "capabilities_report",
-        "configure_stream",
-        "start_stream",
-        "stop_stream",
         "request_keyframe",
-        "camera_control",
-        "audio_control",
-        "transport_switch_prepare",
-        "transport_switch_commit",
-        "telemetry_report",
-        "disconnect",
-        "error"
+        "set_video_config",
+        "set_camera",
+        "set_audio"
       ]
-    },
-    "payload": {
-      "type": "object"
     }
   },
   "allOf": [
     {
-      "if": { "properties": { "type": { "const": "hello" } } },
+      "if": { "properties": { "command": { "const": "set_video_config" } } },
       "then": {
+        "required": ["codec", "resolution", "fps", "bitrate_mbps"],
         "properties": {
-          "payload": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["deviceId", "deviceName", "platform", "osVersion", "appVersion", "certFingerprintSha256"],
-            "properties": {
-              "deviceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-              "deviceName": { "type": "string", "minLength": 1, "maxLength": 128 },
-              "platform": { "type": "string", "enum": ["ios", "windows"] },
-              "osVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
-              "appVersion": { "type": "string", "minLength": 1, "maxLength": 32 },
-              "certFingerprintSha256": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" }
-            }
-          }
+          "codec": { "type": "string", "enum": ["h264", "hevc"] },
+          "resolution": { "type": "string", "enum": ["720p", "1080p", "2k", "4k", "native"] },
+          "fps": { "type": "integer", "enum": [30, 60, 120] },
+          "bitrate_mbps": { "type": "integer", "minimum": 2, "maximum": 50 }
         }
       }
     },
     {
-      "if": { "properties": { "type": { "const": "pair_request" } } },
+      "if": { "properties": { "command": { "const": "set_camera" } } },
       "then": {
+        "required": ["mode", "lens", "zoom", "torch", "mirror_selfie"],
         "properties": {
-          "payload": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["pairingCode", "nonce", "certFingerprintSha256"],
-            "properties": {
-              "pairingCode": { "type": "string", "pattern": "^[0-9]{6}$" },
-              "nonce": { "type": "string", "minLength": 16, "maxLength": 128 },
-              "certFingerprintSha256": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" }
-            }
-          }
+          "mode": { "type": "string", "enum": ["screen", "camera"] },
+          "lens": { "type": "string", "enum": ["wide", "ultra_wide", "telephoto", "front"] },
+          "zoom": { "type": "number", "minimum": 0.5, "maximum": 20.0 },
+          "torch": { "type": "boolean" },
+          "mirror_selfie": { "type": "boolean" },
+          "lock_exposure": { "type": "boolean" },
+          "lock_focus": { "type": "boolean" }
         }
       }
     },
     {
-      "if": { "properties": { "type": { "const": "configure_stream" } } },
+      "if": { "properties": { "command": { "const": "set_audio" } } },
       "then": {
         "properties": {
-          "payload": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["mode", "codec", "targetWidth", "targetHeight", "targetFps", "targetBitrateBps", "qualityPreset"],
-            "properties": {
-              "mode": { "type": "string", "enum": ["screen_mirroring", "phone_camera_studio"] },
-              "codec": { "type": "string", "enum": ["h264", "hevc"] },
-              "targetWidth": { "type": "integer", "minimum": 320, "maximum": 3840 },
-              "targetHeight": { "type": "integer", "minimum": 240, "maximum": 3840 },
-              "targetFps": { "type": "integer", "enum": [30, 60, 90, 120] },
-              "targetBitrateBps": { "type": "integer", "minimum": 500000, "maximum": 100000000 },
-              "qualityPreset": { "type": "string", "enum": ["auto", "low_latency", "balanced", "high_quality"] },
-              "cameraPosition": { "type": "string", "enum": ["front", "rear"] },
-              "cameraLens": { "type": "string", "enum": ["ultra_wide", "wide", "telephoto", "true_depth"] }
-            }
-          }
-        }
-      }
-    },
-    {
-      "if": { "properties": { "type": { "const": "transport_switch_prepare" } } },
-      "then": {
-        "properties": {
-          "payload": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["targetTransport", "sessionId", "reason"],
-            "properties": {
-              "targetTransport": { "type": "string", "enum": ["usb_tcp", "wifi_tcp", "wifi_udp"] },
-              "sessionId": { "type": "string", "minLength": 1, "maxLength": 64 },
-              "reason": { "type": "string", "enum": ["usb_attached", "usb_disconnected", "wifi_degraded", "user_requested"] }
-            }
-          }
+          "mic_source": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "polar_pattern": { "type": ["string", "null"], "maxLength": 64 },
+          "app_audio_enabled": { "type": "boolean" },
+          "mic_enabled": { "type": "boolean" },
+          "prompt_voice_isolation": { "type": "boolean" }
         }
       }
     }

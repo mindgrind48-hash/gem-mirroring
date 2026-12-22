@@ -1,0 +1,15 @@
+<Window x:Class="GemMirroring.UI.Views.ObsFeedWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:GemMirroring.UI.Views"
+        Title="GemMirroring OBS Feed"
+        WindowStyle="None"
+        AllowsTransparency="False"
+        ResizeMode="CanResize"
+        Background="#000000"
+        Width="1280"
+        Height="720">
+    <Grid>
+        <views:D3dViewportHost x:Name="ObsViewport" />
+    </Grid>
+</Window>

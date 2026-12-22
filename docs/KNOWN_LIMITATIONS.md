@@ -1,19 +1,9 @@
 # Known Limitations
 
-This ledger documents both **permanent platform limitations** and **current Milestone 1 scope boundaries**.
-
-## Permanent Platform Limitations (iOS & Windows)
-1. **No Arbitrary Touch/Keyboard Control on iOS:** iOS prohibits third-party apps from injecting touch or keystroke events into games such as BGMI.
-2. **No Simultaneous Foreground Game Mirroring + Background Camera Streaming on One iPhone:** iOS interrupts `AVCaptureSession` in the background (`videoDeviceNotAvailableInBackground`).
-3. **DRM Content Blanking:** FairPlay-protected video and secure text input fields are blanked/silenced by iOS.
-4. **No Fake Resolution or Frame-Rate Claims:** Screen mirroring resolution and FPS are bounded by what iOS `ScreenCaptureKit`/`ReplayKit` actually emits; Gem Mirroring will not upscale 1080p buffers and report them as 4K.
-5. **No Native Xcode Builds on Windows:** iOS `.ipa` builds require macOS (GitHub Actions macOS runner, cloud Mac, or local Mac).
-6. **Virtual Camera Admin Registration:** One-time Administrator elevation is required to register/unregister the COM CLSID backing `MFCreateVirtualCamera`.
-7. **Consumer GPU Concurrent NVENC Limit:** Multi-device simultaneous hardware recording is bounded by the RTX 5070 driver's concurrent NVENC session ceiling; overflow sessions fall back to Ryzen 9 9900X3D CPU encoding.
-
-## Milestone 1 Scope Limitations (Pending Upcoming Milestones)
-* Video capture (`ScreenCaptureKit` / `ReplayKit` / `AVFoundation`) is **not yet implemented** (Milestones 3 & 7).
-* USB (`usbmuxd`) and Wi-Fi (Bonjour/TLS/UDP) transports are **not yet implemented** (Milestone 4).
-* D3D11 NVDEC renderer, NVENC MP4 recorder, and WASAPI audio mixer are **not yet implemented** (Milestones 2 & 5).
-* `MFCreateVirtualCamera` COM media source streaming is **not yet implemented** (Milestone 6).
-* No installable `.exe` or `.ipa` binaries exist in Milestone 1.
+1. **No Arbitrary Touch/Keyboard Injection on iOS:** Use Bluetooth HID + iOS AssistiveTouch for cursor/keyboard navigation.
+2. **Single-iPhone Camera/Screen Mutual Exclusion:** `AVCaptureSession` pauses in the background; running both simultaneously in OBS requires two devices.
+3. **DRM Content Blanking:** FairPlay video and password fields are blanked by iOS.
+4. **Honest Resolution & FPS Reporting:** Reported resolution, FPS, and bitrate reflect actual delivered `SCStream` / `AVCaptureSession` frames (no fake 4K upscaling claims).
+5. **macOS Required for iOS Builds:** `.ipa` compilation uses GitHub Actions `xcode-27` (`ios/project.yml`).
+6. **Virtual Camera Admin Registration:** One-time Administrator elevation (`Register-VirtualCam.ps1`) is required to copy `GemMirroring.VirtualCam.dll` into `C:\Program Files\GemMirroring\VirtualCam\` and register its HKLM CLSID.
+7. **NVIDIA LGPL FFmpeg Recording:** Uses `h264_nvenc` (RTX 5070) or `h264_mf` / `mpeg4` fallback rather than GPL `libx264`.

@@ -1,0 +1,171 @@
+name: Build iOS Unsigned IPA
+
+on:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/build-ios-ipa.yml"
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/build-ios-ipa.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: build-ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios-ipa:
+    name: Build & Test iOS 27 (ScreenCaptureKit + 4K Webcam + Unsigned IPA)
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect macOS runner & Xcode toolchain
+        run: |
+          set -euo pipefail
+          echo "Host architecture: $(uname -m)"
+          sw_vers
+          xcode-select -p
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Run Swift Package MCST v2 protocol tests
+        working-directory: ios/Shared
+        run: |
+          set -euo pipefail
+          swift test
+
+      - name: Generate Xcode project via XcodeGen
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+
+      - name: Verify XcodeGen did not mutate tracked Info.plist or entitlements
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- GemMirroring/Info.plist GemMirroring/GemMirroring.entitlements
+
+      - name: Select available iPhone Simulator
+        id: select-simulator
+        run: |
+          set -euo pipefail
+          SIM_INFO="$(python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          import sys
+
+          raw = subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "--json"],
+              text=True,
+          )
+          data = json.loads(raw)
+          ios_runtimes = []
+          for runtime_id, devices in data.get("devices", {}).items():
+              match = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$", runtime_id)
+              if not match:
+                  continue
+              version = tuple(int(part) for part in match.groups() if part is not None)
+              iphones = [
+                  device for device in devices
+                  if device.get("isAvailable") and "iPhone" in device.get("name", "")
+              ]
+              if iphones:
+                  ios_runtimes.append((version, runtime_id, iphones))
+
+          if not ios_runtimes:
+              print("ERROR: No available iPhone Simulator runtime found.", file=sys.stderr)
+              sys.exit(1)
+
+          ios_runtimes.sort(key=lambda item: item[0], reverse=True)
+          _, runtime_id, iphones = ios_runtimes[0]
+          preferred = next(
+              (device for device in iphones if "Pro" in device["name"]),
+              iphones[0],
+          )
+          print(f"{preferred['udid']}|{preferred['name']}|{runtime_id}")
+          PY
+          )"
+          SIM_UDID="$(echo "$SIM_INFO" | cut -d'|' -f1)"
+          SIM_NAME="$(echo "$SIM_INFO" | cut -d'|' -f2)"
+          SIM_RUNTIME="$(echo "$SIM_INFO" | cut -d'|' -f3)"
+          echo "Selected Simulator: $SIM_NAME ($SIM_UDID) on $SIM_RUNTIME"
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Build & run iOS Simulator unit tests
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild test \
+            -project GemMirroring.xcodeproj \
+            -scheme GemMirroring \
+            -destination "platform=iOS Simulator,id=${{ steps.select-simulator.outputs.udid }}" \
+            -configuration Debug \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Archive unsigned Release iOS device app
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project GemMirroring.xcodeproj \
+            -scheme GemMirroring \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            -archivePath build/GemMirroring-unsigned.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package & verify GemMirroring-unsigned.ipa
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          APP_PATH="build/GemMirroring-unsigned.xcarchive/Products/Applications/GemMirroring.app"
+          test -d "$APP_PATH"
+          plutil -lint "$APP_PATH/Info.plist"
+          APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
+          test "$APP_ID" = "com.gemmirroring.app"
+          /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$APP_PATH/Info.plist" | grep -F "screen-capture"
+          /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$APP_PATH/Info.plist" | grep -F "audio"
+          /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$APP_PATH/Info.plist" >/dev/null
+          /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$APP_PATH/Info.plist" >/dev/null
+          /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$APP_PATH/Info.plist" >/dev/null
+          /usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryAddUsageDescription' "$APP_PATH/Info.plist" >/dev/null
+
+          rm -rf build/ipa-staging build/GemMirroring-unsigned.ipa
+          mkdir -p build/ipa-staging/Payload
+          ditto "$APP_PATH" build/ipa-staging/Payload/GemMirroring.app
+          cd build/ipa-staging
+          ditto -c -k --sequesterRsrc --keepParent Payload ../GemMirroring-unsigned.ipa
+          cd ..
+          test -s GemMirroring-unsigned.ipa
+          unzip -l GemMirroring-unsigned.ipa | grep -F "Payload/GemMirroring.app/GemMirroring"
+
+      - name: Upload GemMirroring-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GemMirroring-unsigned.ipa
+          path: ios/build/GemMirroring-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

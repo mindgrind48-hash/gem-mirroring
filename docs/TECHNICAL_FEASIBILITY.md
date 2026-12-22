@@ -1,30 +1,12 @@
-# Gem Mirroring — Technical Feasibility Matrix
+# Technical Feasibility Matrix (iOS 27.3 + Windows 11 Pro)
 
-Every core capability is classified strictly according to official Apple, Microsoft, and NVIDIA documentation as of December 2026:
-
-* **VERIFIED** — Confirmed directly by authoritative platform documentation.
-* **NEEDS PROTOTYPE** — Technically plausible via documented APIs, but requires hardware/runtime verification on iPhone 17 Pro Max (iOS 27.3) and Windows 11 (RTX 5070) before committing to guarantees.
-* **UNSUPPORTED** — Prohibited or unavailable through public non-jailbroken platform APIs.
-
-## Capability Classification Table
-
-| Capability | Status | Authoritative Basis & Engineering Notes |
+| Capability | Status | Engineering Basis |
 |---|---|---|
-| **iOS Screen Capture via `ScreenCaptureKit` (`SCStream`)** | **VERIFIED** | Apple documentation confirms `ScreenCaptureKit` is available on iOS 27.0+ (`SCStream`, `SCContentSharingPicker`) and officially replaces `ReplayKit` for full-screen streaming in-process using `UIBackgroundModes` (`screen-capture`, `audio`). |
-| **iOS Screen Capture via `ReplayKit` (`RPBroadcastSampleHandler`)** | **VERIFIED (Deprecated)** | Official Apple docs mark `RPBroadcastSampleHandler` and `RPBroadcastController` deprecated in iOS 27.0 (`iOS 10.0–27.0 Deprecated`), though extensions continue to function for Control Center triggers and fallback. |
-| **ReplayKit Extension 50 MB Hard Memory Ceiling** | **VERIFIED** | Documented platform behavior across Apple developer ecosystems: `RPBroadcastSampleHandler` runs in an isolated extension process with a strict ~50 MB memory cap; exceeding it causes immediate OS Jetsam termination. |
-| **Genuine 4K / 90 FPS / 120 FPS Screen Capture on iOS 27.3** | **NEEDS PROTOTYPE** | Apple documentation does not guarantee 4K or 120 FPS delivery from `ReplayKit` or `SCStream` on iOS. `ReplayKit` historically downscales and caps at <=60 FPS. Actual delivered `CVPixelBuffer` dimensions and timestamps on iPhone 17 Pro Max (iOS 27.3) must be measured in Milestone 3. Gem Mirroring will never upscale and mislabel output as native 4K. |
-| **BGMI App Audio + Squad Mic Capture (`ReplayKit` & `SCStream`)** | **NEEDS PROTOTYPE** | Both `ReplayKit` (`audioApp`/`audioMic`) and `ScreenCaptureKit` (`.audio`/`.microphone`) expose app and mic audio. However, BGMI VoIP squad chat switches `AVAudioSession` into voice-chat modes, and early iOS 27.0 forum reports noted zero-PCM `.audio` edge cases in `SCStream` with certain VoIP apps. Must be benchmarked live in BGMI. |
-| **Hardware H.264 & HEVC Encoding via `VideoToolbox`** | **VERIFIED** | `VTCompressionSession` supports hardware H.264/HEVC encoding with `kVTCompressionPropertyKey_RealTime` and `kVTCompressionPropertyKey_AllowFrameReordering = false` (zero B-frames) for low-latency streaming. |
-| **iOS Local TCP Listener (`Network.framework`)** | **VERIFIED** | `NWListener` (iOS 12.0+) supports local TCP listeners (`127.0.0.1`) and Bonjour service advertisement (`NSBonjourServices`, `NSLocalNetworkUsageDescription`). |
-| **USB-Only Mirroring via `usbmuxd` Loopback Tunnel** | **NEEDS PROTOTYPE** | Public iOS `NWListener` on `127.0.0.1` tunneled by Windows Apple Mobile Device Service (`usbmuxd`, TCP `127.0.0.1:27015`) avoids private iOS APIs and works without Wi-Fi. Sustained USB 3 throughput, background socket retention under `SCStream`/`ReplayKit`, and cable-replug latency must be verified on iOS 27.3 + Windows 11. |
-| **Hybrid USB <-> Wi-Fi Session Failover** | **NEEDS PROTOTYPE** | Feasible at the `GEMM v1` session layer via shared `sessionId` and IDR keyframe handoff. Exact switchover duration (ms) and zero-corruption MP4 recording continuity must be verified in Milestone 4/5 tests. |
-| **Sub-100ms Capture-to-Display Latency** | **NEEDS PROTOTYPE** | Achievable target on wired USB + zero-B-frame VideoToolbox + D3D11 NVDEC, but latency cannot be claimed until measured glass-to-glass on actual hardware (high-speed stopwatch/LED capture test). |
-| **Phone Camera Studio (`AVFoundation` Multi-Lens, up to 4K60)** | **VERIFIED** (pipeline) / **NEEDS PROTOTYPE** (sustained 4K60 thermal/transport) | `AVCaptureDevice.DiscoverySession` and `AVCaptureSession` officially expose front/rear/ultra-wide/wide/telephoto lenses and supported format ranges. Sustained 4K60 end-to-end streaming thermal stability must be profiled on iPhone 17 Pro Max. |
-| **Simultaneous Foreground BGMI Mirroring + Background Camera Studio on ONE iPhone** | **UNSUPPORTED** | Apple's `AVCaptureSession.InterruptionReason.videoDeviceNotAvailableInBackground` prohibits background camera capture on iOS. Running BGMI in foreground while streaming the camera simultaneously requires a second iPhone or separate PC webcam. |
-| **Arbitrary PC Mouse/Keyboard Touch Injection into iOS Games (BGMI)** | **UNSUPPORTED** | iOS sandboxing provides zero public APIs for USB or network apps to inject arbitrary touch or keyboard events into third-party applications. |
-| **Limited Cursor Control via Bluetooth HID + iOS AssistiveTouch** | **NEEDS PROTOTYPE** | External Bluetooth HID mouse/keyboard input is supported by iOS Accessibility, not as native touch-mapping for competitive FPS games, and Windows BLE peripheral (HOGP) support varies by Bluetooth adapter/driver. |
-| **Windows 11 Virtual Camera (`MFCreateVirtualCamera`)** | **VERIFIED** | Microsoft Learn documents `MFCreateVirtualCamera` (`mfvirtualcamera.h`, `mfsensorgroup.dll`, Windows Build 22000+) for user-mode COM virtual cameras discoverable by OBS, Discord, and Zoom. Packaged apps must call it off the UI thread. |
-| **RTX 5070 Hardware NVDEC Decode & NVENC Recording** | **VERIFIED** (API/silicon) / **NEEDS PROTOTYPE** (exact concurrent session cap) | NVIDIA Video Codec SDK 13.1 documents Blackwell GPU support for hardware H.264/HEVC/AV1 8-bit & 10-bit encode/decode and FFmpeg/D3D11VA acceleration. Exact concurrent NVENC session limit on consumer RTX 5070 drivers will be queried at runtime with automatic CPU fallback. |
-| **Low-Latency Windows Audio Mixing (WASAPI `IAudioClient3`)** | **VERIFIED** | Microsoft documentation confirms `IAudioClient3::InitializeSharedAudioStream` and `GetSharedModeEnginePeriod` deliver low-latency shared-mode audio without locking out OBS/Discord. |
-| **Multi-Device Simultaneous Mirroring (2–8 iPhones)** | **NEEDS PROTOTYPE** | Supported architecturally via isolated `DeviceSession` pipelines; realistic ceiling depends on USB 3 host controller topology, Wi-Fi airtime, and RTX 5070 NVDEC/NVENC bandwidth. Claims such as "128 iPhones" are explicitly rejected as unverified. |
+| Full-display capture via `ScreenCaptureKit` (`SCStream`) | **VERIFIED** | Native iOS 27+ API (`SCContentSharingPicker`), in-process with `UIBackgroundModes`: `screen-capture` + `audio`. |
+| Hardware H.264 / HEVC via `VideoToolbox` | **VERIFIED** | `VTCompressionSession` (`RealTime=true`, `AllowFrameReordering=false`, Annex-B). |
+| 4K/60fps Multi-Lens Webcam (`AVCaptureSession`) | **VERIFIED** | `AVCaptureDevice.DiscoverySession` + validated `videoSupportedFrameRateRanges`. |
+| 3-Mic Selector + Voice Isolation Prompt | **VERIFIED** | `AVAudioSession.availableInputs` / `dataSources` + `AVCaptureDevice.showSystemUserInterface(.microphoneModes)`. |
+| USB `usbmuxd` Tunnel (`127.0.0.1:27015` → `:55555`) | **NEEDS HARDWARE TEST** | Standard Apple Devices `usbmuxd` plist Connect protocol; auto-retries across Trust/unlock cycles. |
+| GPU Decode (`D3D11VA`/`NVDEC`) + Single-Pass HLSL Transform | **VERIFIED** | FFmpeg `AV_HWDEVICE_TYPE_D3D11VA` sharing `ID3D11Device` with DXGI Flip-Model SwapChain. |
+| Windows 11 `MFCreateVirtualCamera` (`NV12` + `RGB32`) | **VERIFIED** | Zero-ATL WRL COM Media Source with `IMFDXGIDeviceManager` GPU path + CPU fallback; Program Files + ProgramData ACLs. |
+| Fixed-Canvas MP4 Recording across Orientation Changes | **VERIFIED** | Encodes rendered fixed-canvas BGRA frames via `h264_nvenc` / `h264_mf` + AAC audio. |

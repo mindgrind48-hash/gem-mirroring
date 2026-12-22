@@ -1,31 +1,35 @@
-# Gem Mirroring
+# Gem Mirroring — Local iPhone-to-Windows 4K Mirroring, Webcam & OBS Studio Suite
 
-**Gem Mirroring** is an independent iPhone-to-Windows 11 screen mirroring, low-latency gameplay capture, screen recording, virtual webcam, and standalone Phone Camera Studio suite.
+**Gem Mirroring** is a standalone, zero-cloud, local-only suite for streaming an iPhone 17 Pro Max (**iOS 27.3**) over **USB (`usbmuxd`)** or **LAN Wi-Fi** into **Windows 11 Pro (x64, RTX 5070)** and **OBS Studio**.
 
-> **Project Isolation Notice:** Gem Mirroring is a completely separate repository and codebase. It does not share code, build artifacts, or configuration with `Gem Camera`.
+---
 
-## Target Reference Environment
+## Core Features
 
-* **iPhone:** iPhone 17 Pro Max, iOS 27.3 (USB-C and local Wi-Fi)
-* **Windows PC:** Windows 11 Pro, AMD Ryzen 9 9900X3D, NVIDIA RTX 5070, 32 GB DDR5-6000
+### iOS 27.3 App (`ios/`, Swift 6 + SwiftUI)
+- **Full-Display Screen Mirroring (`ScreenCaptureKit`):** Uses `SCContentSharingPicker` + `SCStream` with `UIBackgroundModes` (`screen-capture`, `audio`) and `AVAudioSession.playAndRecord` — no deprecated ReplayKit extension and no 50 MB RAM wall.
+- **Zero On-Device Rotation:** Reads `SCStreamFrameInfo.videoOrientation` (`CGImagePropertyOrientation`) and tags the 2-bit rotation in the `MCST` v2 header; Windows rotates once in the D3D11 pixel shader.
+- **4K/60fps PC Webcam Mode (`AVCaptureSession`):** Dedicated tab supporting Wide, Ultra-Wide, Telephoto, and Front lenses, smooth zoom, torch, exposure/focus lock, selfie mirror, validated `videoSupportedFrameRateRanges`, and main-thread-cached `UIDevice.current.orientation`.
+- **Pro Audio (3-Mic Selector + Voice Isolation):** Enumerates Bottom / Front / Back microphones + polar patterns, observes `AVCaptureDevice.preferredMicrophoneMode` (`voiceIsolation`, `wideSpectrum`, `standard`), provides **"Open Mic Mode Prompt on iPhone"** (`AVCaptureDevice.showSystemUserInterface(.microphoneModes)`), and normalizes all PCM to interleaved S16LE.
+- **VideoToolbox Hardware Encoding:** Real-time H.264 / HEVC (`AllowFrameReordering = false`), Annex-B with SPS/PPS/(VPS) prefixed on every IDR keyframe, `720p`/`1080p`/`2K`/`4K`/`native`, `30`/`60`/`120` FPS, `2–50` Mbps.
+- **Hybrid USB + Wi-Fi Transport:** USB listener on TCP `:55555` (`usbmuxd`), Wi-Fi outbound `:55556` (UDP `:55557` discovery + QR scanner), automatic USB priority with seamless Wi-Fi failover.
 
-## Milestone 1 Status (Foundation Only)
+### Windows 11 Pro Suite (`windows/`, .NET 10 WPF + D3D11 + FFmpeg 8.1 + MF Virtual Camera)
+- **GPU Decode & Single-Pass Transform:** FFmpeg `D3D11VA` / `NVDEC` decode with software fallback + HLSL shader rotation (`0°`, `90° CW`, `180°`, `90° CCW`), **Auto-Rotate**, **Swap 90°↔270°**, **Flip H/V**, **Fit/Fill/Stretch/Original**.
+- **Universal OBS / App Outputs (`IVideoOutputSink`):**
+  1. **Native Windows 11 Virtual Camera (`Gem Mirroring Camera`):** Zero-ATL COM Media Source (`MFCreateVirtualCamera`) serving `NV12` + `RGB32` with both GPU (`IMFDXGIDeviceManager`) and CPU fallback.
+  2. **Borderless Pop-Out (`GemMirroring OBS Feed`):** Chrome-free D3D11 window with `Black`, `Chroma Green (#00FF00)`, and `Magenta (#FF00FF)` backgrounds, Always-on-Top, and presets (`1920×1080`, `1080×1920`, `1440×2560`, `2560×1440`, `3840×2160`).
+  3. **Local HTTP MJPEG (`http://127.0.0.1:18080/` & `/stream.mjpg`):** Zero-black-screen OBS Browser Source / Media Source.
+- **Dual WASAPI Audio Mixer:** Separate App/Game Audio & iPhone Mic sliders + mute, output device selector, and `0–1000 ms` delay calibration.
+- **Fixed-Canvas MP4 Recording & PNG Screenshots:** NVENC/MF MP4 recording safe across mid-record portrait↔landscape orientation switches.
+- **Multi-Device Wall:** Supports up to 128 concurrent sockets with device wall list & focus switching.
 
-This repository currently contains **Milestone 1**:
-* Repository structure for iOS (`Swift`/`SwiftUI`, `ReplayKit` Broadcast Upload Extension, `PhoneCameraStudio` module, shared `GEMM v1` Swift Package) and Windows (`C#`/`.NET 8`/`WinUI 3`, native `C++20` media engine, Windows Media Foundation Virtual Camera module).
-* Authoritative technical feasibility and iOS 27.3 limitations documentation.
-* `GEMM v1` binary packet specification and JSON Schemas.
-* Cross-language `GEMM v1` binary packet codec implementations (`Swift`, `C#`, `C++20`) and unit test suites.
-* GitHub Actions CI workflows for protocol validation, Windows builds/tests, and iOS builds/tests.
+---
 
-Screen capture, camera streaming, USB/Wi-Fi transport, NVDEC/NVENC pipelines, WASAPI mixing, and virtual camera streaming are **not yet implemented** in Milestone 1 and will be built in subsequent milestones. See [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) for exact verification status.
-
-## Documentation Index
-
-* [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — End-to-end system, media, transport, and security architecture
-* [`docs/TECHNICAL_FEASIBILITY.md`](docs/TECHNICAL_FEASIBILITY.md) — Capability matrix (`VERIFIED`, `NEEDS PROTOTYPE`, `UNSUPPORTED`)
-* [`docs/IOS_LIMITATIONS.md`](docs/IOS_LIMITATIONS.md) — iOS 27.3 ReplayKit deprecation, ScreenCaptureKit, memory caps, BGMI audio, and control restrictions
-* [`docs/WINDOWS_BUILD.md`](docs/WINDOWS_BUILD.md) — Local Windows 11 build prerequisites and macOS/Xcode CI signing guide
-* [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) — Documented engineering and platform constraints
-* [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) — Honest implementation, compilation, unit test, and hardware verification ledger
-* [`protocol/Documentation/GEMM_V1_SPEC.md`](protocol/Documentation/GEMM_V1_SPEC.md) — `GEMM v1` wire protocol specification
+## Documentation
+- [`PROTOCOL.md`](PROTOCOL.md) — `MCST` v2 24-byte wire protocol & control JSON spec
+- [`AGENTS.md`](AGENTS.md) — Architecture guardrails, CI runner constraints, and verification commands
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — End-to-end pipeline diagram
+- [`docs/WINDOWS_BUILD.md`](docs/WINDOWS_BUILD.md) — Local Windows build, Virtual Camera registration, and OBS setup
+- [`docs/IOS_LIMITATIONS.md`](docs/IOS_LIMITATIONS.md) — iOS 27 platform rules and BGMI audio notes
+- [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) — Platform & hardware caveats

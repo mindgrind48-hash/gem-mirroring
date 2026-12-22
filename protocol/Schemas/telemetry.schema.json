@@ -1,37 +1,54 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/mindgrind48-hash/gem-mirroring/protocol/Schemas/telemetry.schema.json",
-  "title": "GEMM v1 Runtime Performance Telemetry",
+  "title": "MCST v2 iOS Device Telemetry",
   "type": "object",
-  "additionalProperties": false,
+  "additionalProperties": true,
   "required": [
-    "sessionId",
-    "activeTransport",
-    "captureFps",
-    "receivedFps",
-    "displayFps",
-    "droppedFrames",
-    "videoBitrateBps",
-    "networkRttMs"
+    "device_id",
+    "device_name",
+    "model",
+    "ios_version",
+    "mode",
+    "transport",
+    "active_mic",
+    "preferred_microphone_mode"
   ],
   "properties": {
-    "sessionId": { "type": "string", "minLength": 1 },
-    "activeTransport": { "type": "string", "enum": ["usb_tcp", "wifi_tcp", "wifi_udp", "switching"] },
-    "actualDeliveredWidth": { "type": "integer", "minimum": 0 },
-    "actualDeliveredHeight": { "type": "integer", "minimum": 0 },
-    "captureFps": { "type": "number", "minimum": 0 },
-    "receivedFps": { "type": "number", "minimum": 0 },
-    "displayFps": { "type": "number", "minimum": 0 },
-    "droppedFrames": { "type": "integer", "minimum": 0 },
-    "videoBitrateBps": { "type": "integer", "minimum": 0 },
-    "networkRttMs": { "type": "number", "minimum": 0 },
-    "packetLossPercent": { "type": "number", "minimum": 0, "maximum": 100 },
-    "encodeTimeMs": { "type": "number", "minimum": 0 },
-    "decodeTimeMs": { "type": "number", "minimum": 0 },
-    "measuredGlassToGlassMs": { "type": ["number", "null"], "minimum": 0 },
-    "hostCpuPercent": { "type": "number", "minimum": 0, "maximum": 100 },
-    "hostGpuPercent": { "type": "number", "minimum": 0, "maximum": 100 },
-    "hostRamMb": { "type": "number", "minimum": 0 },
-    "iosMemoryMb": { "type": "number", "minimum": 0 }
+    "device_id": { "type": "string", "minLength": 1 },
+    "device_name": { "type": "string", "minLength": 1 },
+    "model": { "type": "string", "minLength": 1 },
+    "ios_version": { "type": "string", "minLength": 1 },
+    "mode": { "type": "string", "enum": ["screen", "camera", "idle"] },
+    "transport": { "type": "string", "enum": ["usb", "wifi", "disconnected"] },
+    "active_mic": { "type": "string" },
+    "active_polar_pattern": { "type": ["string", "null"] },
+    "preferred_microphone_mode": {
+      "type": "string",
+      "enum": ["standard", "wideSpectrum", "voiceIsolation", "unknown"]
+    },
+    "active_microphone_mode": {
+      "type": "string",
+      "enum": ["standard", "wideSpectrum", "voiceIsolation", "unknown"]
+    },
+    "available_mics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "polar_patterns"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "polar_patterns": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "width": { "type": "integer", "minimum": 0 },
+    "height": { "type": "integer", "minimum": 0 },
+    "capture_fps": { "type": "number", "minimum": 0 },
+    "bitrate_mbps": { "type": "number", "minimum": 0 }
   }
 }

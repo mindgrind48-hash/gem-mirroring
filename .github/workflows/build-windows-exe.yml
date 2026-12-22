@@ -1,0 +1,132 @@
+name: Build Windows x64 Suite
+
+on:
+  push:
+    paths:
+      - "windows/**"
+      - "protocol/**"
+      - "PROTOCOL.md"
+      - ".github/workflows/build-windows-exe.yml"
+  pull_request:
+    paths:
+      - "windows/**"
+      - "protocol/**"
+      - "PROTOCOL.md"
+      - ".github/workflows/build-windows-exe.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: build-windows-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows-exe:
+    name: Test, Build & Package Windows x64 (.NET 10 + D3D11/FFmpeg + MF VirtualCam)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Setup Python for JSON Schema validation
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run .NET unit tests (MCST v2, orientation matrices, audio, canvas math)
+        shell: pwsh
+        run: |
+          dotnet test windows/Tests/GemMirroring.Core.Tests/GemMirroring.Core.Tests.csproj -c Release --verbosity normal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Validate MCST v2 JSON Schemas
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip jsonschema
+          python -c "import glob, json; from jsonschema import Draft202012Validator; files=sorted(glob.glob('protocol/Schemas/*.schema.json')); assert files; [Draft202012Validator.check_schema(json.load(open(p, encoding='utf-8'))) or print('OK:', p) for p in files]"
+
+      - name: Download pinned FFmpeg win64-lgpl-shared-8.1
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip'
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip -ErrorAction Stop
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-extract -Force
+          $root = (Get-ChildItem ffmpeg-extract -Directory | Select-Object -First 1).FullName
+          if (-not (Test-Path (Join-Path $root 'include/libavcodec/avcodec.h'))) {
+            throw "FFmpeg headers missing in $root"
+          }
+          "FFMPEG_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build & test GemMirroring.Native (D3D11 + FFmpeg 8.1 + GoogleTest)
+        shell: pwsh
+        run: |
+          cmake -S windows/GemMirroring.Native -B build/native -A x64 -DFFMPEG_DIR="$env:FFMPEG_ROOT" -DBUILD_TESTING=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/native --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/native -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build GemMirroring.VirtualCam (Zero-ATL WRL/COM Media Source)
+        shell: pwsh
+        run: |
+          cmake -S windows/GemMirroring.VirtualCam -B build/vcam -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/vcam --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path 'build/vcam/Release/GemMirroring.VirtualCam.dll')) {
+            throw 'GemMirroring.VirtualCam.dll was not generated.'
+          }
+
+      - name: Publish self-contained Windows x64 WPF executable & bundle runtime dependencies
+        shell: pwsh
+        run: |
+          $outDir = 'dist/GemMirroring-Windows-x64'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          dotnet publish windows/GemMirroring.UI/GemMirroring.UI.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Platform=x64 `
+            -p:PublishSingleFile=false `
+            -o $outDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Copy-Item 'build/native/Release/GemMirroring.Native.dll' $outDir -Force
+          Copy-Item 'build/vcam/Release/GemMirroring.VirtualCam.dll' $outDir -Force
+          Copy-Item 'windows/GemMirroring.VirtualCam/Register-VirtualCam.ps1' $outDir -Force
+          Copy-Item 'windows/GemMirroring.VirtualCam/Unregister-VirtualCam.ps1' $outDir -Force
+
+          foreach ($prefix in @('avcodec', 'avformat', 'avutil', 'swresample', 'swscale')) {
+            $dll = Get-ChildItem (Join-Path $env:FFMPEG_ROOT 'bin') -Filter "$prefix-*.dll" | Select-Object -First 1
+            if (-not $dll) { throw "Missing FFmpeg DLL matching $prefix-*.dll" }
+            Copy-Item $dll.FullName $outDir -Force
+          }
+
+          $license = Get-ChildItem $env:FFMPEG_ROOT -Filter 'LICENSE*' | Select-Object -First 1
+          if ($license) {
+            Copy-Item $license.FullName (Join-Path $outDir 'FFMPEG-LGPL-LICENSE.txt') -Force
+          }
+
+          if (-not (Test-Path (Join-Path $outDir 'GemMirroring.exe'))) {
+            throw 'Expected GemMirroring.exe was not produced.'
+          }
+
+          Compress-Archive -Path "$outDir/*" -DestinationPath 'dist/GemMirroring-Windows-x64.zip' -Force
+          Get-ChildItem $outDir
+
+      - name: Upload GemMirroring-Windows-x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GemMirroring-Windows-x64
+          path: |
+            dist/GemMirroring-Windows-x64
+            dist/GemMirroring-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30

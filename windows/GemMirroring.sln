@@ -6,7 +6,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GemMirroring.Core", "GemMir
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GemMirroring.Networking", "GemMirroring.Networking\GemMirroring.Networking.csproj", "{A2222222-2222-4222-8222-222222222222}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GemMirroring.UI", "GemMirroring.UI\GemMirroring.UI.csproj", "{A3333333-3333-4333-8333-333333333333}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GemMirroring.UI", "GemMirroring.UI\GemMirroring.UI.csproj", "{A3333333-3333-4333-8333-833333333333}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GemMirroring.Core.Tests", "Tests\GemMirroring.Core.Tests\GemMirroring.Core.Tests.csproj", "{A4444444-4444-4444-8444-444444444444}"
 EndProject
@@ -24,10 +24,10 @@ Global
 		{A2222222-2222-4222-8222-222222222222}.Debug|x64.Build.0 = Debug|Any CPU
 		{A2222222-2222-4222-8222-222222222222}.Release|x64.ActiveCfg = Release|Any CPU
 		{A2222222-2222-4222-8222-222222222222}.Release|x64.Build.0 = Release|Any CPU
-		{A3333333-3333-4333-8333-333333333333}.Debug|x64.ActiveCfg = Debug|x64
-		{A3333333-3333-4333-8333-333333333333}.Debug|x64.Build.0 = Debug|x64
-		{A3333333-3333-4333-8333-333333333333}.Release|x64.ActiveCfg = Release|x64
-		{A3333333-3333-4333-8333-333333333333}.Release|x64.Build.0 = Release|x64
+		{A3333333-3333-4333-8333-833333333333}.Debug|x64.ActiveCfg = Debug|x64
+		{A3333333-3333-4333-8333-833333333333}.Debug|x64.Build.0 = Debug|x64
+		{A3333333-3333-4333-8333-833333333333}.Release|x64.ActiveCfg = Release|x64
+		{A3333333-3333-4333-8333-833333333333}.Release|x64.Build.0 = Release|x64
 		{A4444444-4444-4444-8444-444444444444}.Debug|x64.ActiveCfg = Debug|Any CPU
 		{A4444444-4444-4444-8444-444444444444}.Debug|x64.Build.0 = Debug|Any CPU
 		{A4444444-4444-4444-8444-444444444444}.Release|x64.ActiveCfg = Release|Any CPU

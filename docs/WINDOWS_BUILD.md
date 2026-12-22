@@ -1,62 +1,43 @@
-# Build, Environment & Signing Guide (Windows 11 + macOS/Xcode)
+# Build, Setup & Verification Guide
 
-## 1. Windows 11 Build Prerequisites (Local PC)
+## 1. Windows 11 Build & Run (.NET 10 + C++20)
 
-Target hardware: Windows 11 Pro (x64), AMD Ryzen 9 9900X3D, NVIDIA RTX 5070, 32 GB DDR5.
+### Prerequisites
+- **.NET 10 SDK** (`10.0.x`, x64)
+- **Visual Studio 2022/2026** (C++ x64 build tools, Windows 11 SDK `10.0.22621.0+`, CMake 3.25+)
+- **FFmpeg 8.1 LGPL Shared (`BtbN/FFmpeg-Builds` `ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip`)**
+- **Apple Devices** app from Microsoft Store (provides `usbmuxd` on `127.0.0.1:27015` for USB mirroring)
 
-### Required Tooling
-1. **Visual Studio 2022 (17.10+) or Visual Studio 2026** with workloads:
-   * *Desktop development with C++* (MSVC v143+ x64 build tools, CMake tools for Windows)
-   * *.NET desktop development*
-   * *Windows application development* (WinUI 3 / Windows App SDK 1.6+)
-2. **.NET 8 SDK** (`8.0.x`, x64)
-3. **Windows 11 SDK** (`10.0.22621.0` or newer — required for `mfvirtualcamera.h` and `mfsensorgroup.lib`)
-4. **CMake 3.25+**
-5. **Apple Devices (Microsoft Store) or iTunes for Windows** — required at runtime in Milestone 4+ to provide the Apple Mobile Device Service (`usbmuxd`) USB transport layer.
-6. **Future Milestones (M2/M5):** `vcpkg` packages for FFmpeg (with D3D11VA/NVDEC/NVENC enabled), OpenSSL 3.x, and libopus.
+### Local Build & Test Commands
+```powershell
+# 1. Run .NET 10 unit tests
+dotnet test windows/Tests/GemMirroring.Core.Tests/GemMirroring.Core.Tests.csproj -c Release --verbosity normal
 
-### Local Build Commands (Milestone 1)
+# 2. Build Native D3D11/FFmpeg DLL + GoogleTests
+cmake -S windows/GemMirroring.Native -B build/native -A x64 -DFFMPEG_DIR="C:\path\to\ffmpeg-8.1" -DBUILD_TESTING=ON
+cmake --build build/native --config Release
+ctest --test-dir build/native -C Release --output-on-failure
 
-~~~powershell
-# 1. Build C# libraries and run xUnit protocol tests
-dotnet test windows/Tests/GemMirroring.Core.Tests/GemMirroring.Core.Tests.csproj -c Release
+# 3. Build Windows 11 Virtual Camera COM DLL
+cmake -S windows/GemMirroring.VirtualCam -B build/vcam -A x64
+cmake --build build/vcam --config Release
 
-# 2. Build WinUI 3 scaffold (x64)
-dotnet build windows/GemMirroring.UI/GemMirroring.UI.csproj -c Release -p:Platform=x64
+# 4. Publish self-contained win-x64 WPF executable
+dotnet publish windows/GemMirroring.UI/GemMirroring.UI.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -o dist/GemMirroring-Windows-x64
+```
 
-# 3. Build Native C++20 engine scaffold and run GoogleTest suite
-cmake -S windows/GemMirroring.Native -B windows/GemMirroring.Native/build -G "Visual Studio 17 2022" -A x64
-cmake --build windows/GemMirroring.Native/build --config Release
-ctest --test-dir windows/GemMirroring.Native/build -C Release --output-on-failure
+### Windows 11 Virtual Camera Registration
+1. Extract the `GemMirroring-Windows-x64` package.
+2. Right-click PowerShell → **Run as Administrator** (or click **Register (Admin)** inside `GemMirroring.exe`).
+3. Run `.\Register-VirtualCam.ps1`. It copies `GemMirroring.VirtualCam.dll` to `C:\Program Files\GemMirroring\VirtualCam\`, configures `LOCAL SERVICE` ACLs on `C:\ProgramData\GemMirroring\`, unblocks files, and registers via `regsvr32`.
+4. Click **Start Virtual Cam** inside `GemMirroring.exe` — select **Gem Mirroring Camera** in OBS Studio (*Video Capture Device*), Discord, Zoom, Teams, Chrome, or Windows Camera.
 
-# 4. Build Virtual Camera COM module scaffold
-cmake -S windows/GemMirroring.VirtualCam -B windows/GemMirroring.VirtualCam/build -G "Visual Studio 17 2022" -A x64
-cmake --build windows/GemMirroring.VirtualCam/build --config Release
-~~~
+### OBS Studio Setup (3 Universal Options)
+1. **Native Virtual Camera:** Add *Video Capture Device* → select **Gem Mirroring Camera** (works in OBS and any video app).
+2. **Borderless Pop-Out (`GemMirroring OBS Feed`):** Choose canvas preset (`1920×1080`, `1440×2560` vertical, `3840×2160`) and background (`Black`, `Chroma Green`, `Magenta`), click **Open OBS Feed Window**, then add *Window Capture* (`Windows 10/11 WGC`) in OBS.
+3. **Zero-Black-Screen Browser/Media Source:** Click **Start HTTP MJPEG (:18080)**, add a **Browser Source** pointing to `http://127.0.0.1:18080/` (or **Media Source** -> `http://127.0.0.1:18080/stream.mjpg`).
 
-### Virtual Camera Registration Note (Milestone 6+)
-* `GemMirroring.VirtualCam.dll` will register as an in-proc COM server (`regsvr32` / MSI installer) requiring **Administrator privileges once** during installation or uninstallation.
-* Once registered, starting/stopping the virtual camera via `MFCreateVirtualCamera` runs from standard user mode on a background worker thread (never the WinUI 3 UI thread).
-
----
-
-## 2. iOS Build & Signing Guide (For Windows Developers)
-
-**Windows cannot natively run Xcode or compile/sign iOS `.ipa` binaries.** All iOS compilation requires macOS with Xcode.
-
-### Option A: GitHub Actions macOS Runners (Primary CI Workflow)
-* This repository uses `ios/project.yml` (`XcodeGen`) and `.github/workflows/ci-ios.yml` on `macos-15`.
-* Every push compiles the Swift Package tests (`swift test`) and runs an unsigned `xcodebuild` verification automatically without owning a Mac.
-* For signed `.ipa` generation in Milestone 9, store your Apple Distribution/Development `.p12` certificate and `.mobileprovision` profiles in GitHub Actions Encrypted Secrets.
-
-### Option B: Cloud Mac / Physical Mac
-* Recommended during Milestone 3–7 when profiling the 50 MB Broadcast Upload Extension memory budget in Xcode Instruments or testing live USB debugging against your iPhone 17 Pro Max.
-
-### Free vs. Paid Apple Signing Comparison
-
-| Aspect | Free Apple ID (Personal Team) | Paid Apple Developer Program ($99/year) |
-|---|---|---|
-| **Certificate Expiration** | **7 days** (requires weekly re-signing via Xcode/AltStore/Sideloadly) | **1 year** (Development / Ad-Hoc) or **90 days** (TestFlight) |
-| **App ID Limit** | Max **3 active app IDs** per device (Main App + Broadcast Extension uses **2 of 3** slots) | Unlimited development IDs |
-| **App Groups & Extensions** | Limited; requires consistent bundle ID prefix and manual profile refresh | Full support for App Groups, Broadcast Upload Extensions, Local Network, and CI signing |
-| **Distribution** | Personal device testing only | TestFlight + clean GitHub Actions signed `.ipa` artifacts |
+## 2. iOS 27.3 Sideloading (`GemMirroring-unsigned.ipa`)
+1. Download `GemMirroring-unsigned.ipa` from the `Build iOS Unsigned IPA` GitHub Actions workflow (`runs-on: xcode-27`).
+2. Sign & install onto your iPhone 17 Pro Max (iOS 27.3) using **Sideloadly**, **AltStore**, **SideStore**, or Xcode with your Apple ID / Apple Developer certificate (uses only **1 App ID** slot because the app has no embedded extension).
+3. Accept Local Network, Camera, Microphone, and Screen Capture permissions on first launch, and tap **Trust** when connecting over USB.
