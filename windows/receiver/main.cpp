@@ -49,6 +49,9 @@ struct Item { bool isConfig = false; ss::VideoConfig cfg; std::vector<uint8_t> d
 struct Nv12 { int w = 0, h = 0; std::vector<uint8_t> y, uv; };
 
 static std::atomic<bool> gQuit{false};
+static std::mutex gSessionM;
+static HANDLE gIproxyProcess = nullptr;
+static bool gUsbBridgeAvailable = false;
 static std::mutex gQm; static std::condition_variable gQcv; static std::deque<Item> gQ;
 static std::atomic<bool> gNeedKey{true}, gRequestKey{false};
 static std::mutex gFm; static Nv12 gPending; static bool gHavePending = false;
@@ -339,7 +342,7 @@ static bool sendMsg(SOCKET s, ss::Type t, const std::vector<uint8_t>& p) {
   return true;
 }
 
-static void handleConnection(SOCKET s) {
+static void handleConnection(SOCKET s, const char* transport) {
   ss::StreamParser parser; std::vector<uint8_t> buf(1 << 16);
   bool haveCfg = false; ss::Codec codec = ss::Codec::H264;
   int64_t bestRtt = INT64_MAX, offset = 0; uint64_t nextPing = 0; double ema = -1;
@@ -347,7 +350,7 @@ static void handleConnection(SOCKET s) {
   std::string recRawPath, recMp4Path;
   sConnected = 1; sFrames = 0; sDropped = 0; sBytes = 0; sDecodeCount = 0; sDecodeNsSum = 0; sOneWayMs = -1;
   uint64_t lastRx = nowNs();
-  setStatus("connected");
+  setStatus(std::string("connected over ") + transport);
   while (!gQuit) {
     fd_set f; FD_ZERO(&f); FD_SET(s, &f); timeval tv{0, 20000};
     int r = select(0, &f, nullptr, nullptr, &tv);
@@ -376,7 +379,7 @@ static void handleConnection(SOCKET s) {
           a.fps = gTargetFps.load();
           a.bitrateKbps = gTargetBitrateKbps.load();
           codec = a.codec; sendMsg(s, ss::Type::HelloAck, ss::encode(a));
-          setStatus("sender: " + h->name);
+          setStatus(std::string("sender: ") + h->name + " over " + transport);
           break;
         }
         case ss::Type::VideoConfig: {
@@ -444,7 +447,6 @@ static void handleConnection(SOCKET s) {
 }
 
 static void netThread() {
-  WSADATA d; WSAStartup(MAKEWORD(2, 2), &d);
   SOCKET l = socket(AF_INET, SOCK_STREAM, 0);
   int one = 1; setsockopt(l, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
   sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons(kPort);
@@ -457,10 +459,105 @@ static void netThread() {
     SOCKET c = accept(l, nullptr, nullptr);
     if (c == INVALID_SOCKET) continue;
     setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof one);
-    { std::lock_guard<std::mutex> g(gQm); gQ.clear(); } gNeedKey = true;
-    handleConnection(c);
+    {
+      std::unique_lock<std::mutex> sessionLock(gSessionM);
+      { std::lock_guard<std::mutex> g(gQm); gQ.clear(); }
+      gNeedKey = true;
+      handleConnection(c, "Wi-Fi");
+    }
   }
   closesocket(l);
+}
+
+static std::string receiverDirectory() {
+  char module[MAX_PATH] = {};
+  DWORD length = GetModuleFileNameA(nullptr, module, MAX_PATH);
+  if (length == 0 || length >= MAX_PATH) return ".";
+  std::string path(module, length);
+  size_t slash = path.find_last_of("\\/");
+  return slash == std::string::npos ? "." : path.substr(0, slash);
+}
+
+static bool startIproxyBridge() {
+  const std::string directory = receiverDirectory();
+  const std::string executable = directory + "\\iproxy.exe";
+  DWORD attributes = GetFileAttributesA(executable.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+    setStatus("Wi-Fi ready. For USB, install Apple Devices/iTunes and place iproxy.exe beside this program.");
+    return false;
+  }
+
+  std::string command = "\"" + executable + "\" 5505 5005";
+  STARTUPINFOA startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  std::vector<char> mutableCommand(command.begin(), command.end());
+  mutableCommand.push_back('\0');
+  if (!CreateProcessA(executable.c_str(), mutableCommand.data(), nullptr, nullptr, FALSE,
+                      CREATE_NO_WINDOW, nullptr, directory.c_str(), &startup, &process)) {
+    setStatus("Wi-Fi ready. Could not start iproxy.exe for USB transport.");
+    return false;
+  }
+  CloseHandle(process.hThread);
+  gIproxyProcess = process.hProcess;
+  gUsbBridgeAvailable = true;
+  setStatus("USB bridge running. Connect the iPhone with a data-capable cable.");
+  return true;
+}
+
+static SOCKET connectIproxyLoopback() {
+  SOCKET client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (client == INVALID_SOCKET) return INVALID_SOCKET;
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(5505);
+  inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+  if (connect(client, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR) {
+    closesocket(client);
+    return INVALID_SOCKET;
+  }
+  int one = 1;
+  setsockopt(client, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+  return client;
+}
+
+static void usbThread() {
+  WSADATA data{};
+  if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return;
+  if (!startIproxyBridge()) {
+    WSACleanup();
+    return;
+  }
+
+  while (!gQuit) {
+    // USB has priority when available. If there is already an active Wi-Fi session,
+    // wait for it to finish rather than sharing the single decoder/session state.
+    if (sConnected.load()) {
+      Sleep(300);
+      continue;
+    }
+
+    SOCKET client = connectIproxyLoopback();
+    if (client == INVALID_SOCKET) {
+      Sleep(1000);
+      continue;
+    }
+
+    std::unique_lock<std::mutex> sessionLock(gSessionM);
+    if (gQuit || sConnected.load()) {
+      closesocket(client);
+      continue;
+    }
+    setStatus("USB phone tunnel connected; waiting for iPhone broadcast handshake.");
+    {
+      std::lock_guard<std::mutex> g(gQm);
+      gQ.clear();
+    }
+    gNeedKey = true;
+    handleConnection(client, "USB");
+  }
+
+  WSACleanup();
 }
 
 // ---------------- renderer ----------------
@@ -763,10 +860,15 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int) {
   if (!gR.init(gWnd)) { MessageBoxA(nullptr, "Direct3D 11 initialisation failed.", "ScreenShare", MB_ICONERROR); return 1; }
   SetTimer(gWnd, 1, 500, nullptr);
   gLastT = nowNs();
-  std::thread nt(netThread), dt(decoderThread);
+  std::thread nt(netThread), ut(usbThread), dt(decoderThread);
   MSG msg;
   while (GetMessage(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessage(&msg); }
   gQuit = true; gQcv.notify_all();
-  nt.join(); dt.join();
+  nt.join(); ut.join(); dt.join();
+  if (gIproxyProcess) {
+    TerminateProcess(gIproxyProcess, 0);
+    CloseHandle(gIproxyProcess);
+    gIproxyProcess = nullptr;
+  }
   return 0;
 }
