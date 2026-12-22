@@ -12,4 +12,4 @@ target_include_directories(ScreenShareReceiver PRIVATE ${FFMPEG_DIR}/include)
 target_link_directories(ScreenShareReceiver PRIVATE ${FFMPEG_DIR}/lib)
 target_link_libraries(ScreenShareReceiver PRIVATE ss_protocol avformat avcodec avutil swscale swresample
   d3d11 dxgi d3dcompiler ws2_32 dnsapi ole32 uuid windowsapp)
-target_compile_definitions(ScreenShareReceiver PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_compile_definitions(ScreenShareReceiver PRIVATE _CRT_SECURE_NO_WARNINGS _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
