@@ -583,7 +583,8 @@ enum : UINT {
   IDM_RES_1440,
   IDM_RES_2K,
   IDM_RES_4K,
-  IDM_HELP_SHORTCUTS
+  IDM_HELP_SHORTCUTS,
+  IDM_HELP_OBS
 };
 
 static HMENU gMainMenu = nullptr;
@@ -631,6 +632,7 @@ static HMENU buildMainMenu() {
 
   HMENU help = CreatePopupMenu();
   AppendMenuW(help, MF_STRING, IDM_HELP_SHORTCUTS, L"Keyboard shortcuts");
+  AppendMenuW(help, MF_STRING, IDM_HELP_OBS, L"Use mirrored screen in OBS / Zoom / Discord");
   AppendMenuW(root, MF_POPUP, (UINT_PTR)help, L"&Help");
   return root;
 }
@@ -677,6 +679,18 @@ static void handleMenuCommand(HWND h, UINT command) {
         L"H: show / hide this control bar\\n"
         L"Quality, resolution and codec choices apply to the next connection",
         L"Gem Mirroring controls", MB_OK | MB_ICONINFORMATION);
+      break;
+    case IDM_HELP_OBS:
+      MessageBoxW(h,
+        L"Use the mirrored PHONE SCREEN as a virtual camera through OBS (this is not phone-camera capture):\\n\\n"
+        L"1. Open OBS Studio.\\n"
+        L"2. Add a Window Capture source and select the ScreenShare receiver window.\\n"
+        L"3. Fit the source to the OBS canvas.\\n"
+        L"4. Click Start Virtual Camera in OBS.\\n"
+        L"5. In Zoom / Discord / another app, select OBS Virtual Camera.\\n\\n"
+        L"OBS must remain open. This workaround uses OBS's virtual camera driver; Gem Mirroring does not yet install its own Windows virtual-camera driver.",
+        L"Mirrored screen to OBS Virtual Camera", MB_OK | MB_ICONINFORMATION);
+      break;
       break;
   }
   renderNow();
