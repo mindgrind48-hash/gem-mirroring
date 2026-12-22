@@ -58,3 +58,6 @@ Not implemented yet:
 - macOS receiver.
 - Native Gem Mirroring virtual-camera driver.
 - Pairing/encryption; use only a trusted private network.
+
+
+iPhone mouse/keyboard control: open Help → Check Bluetooth iPhone-control support to see whether this PC's default adapter reports BLE peripheral-role support. This check does not enable remote control yet; the HID-over-GATT keyboard/mouse profile and iPhone pairing workflow remain under development. On some desktops, the Bluetooth adapter may not support peripheral role.
