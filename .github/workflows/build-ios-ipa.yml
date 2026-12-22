@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build-ios-ipa:
     name: Build & Test iOS (ScreenCaptureKit + 4K Webcam + Unsigned IPA)
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - name: Checkout repository
