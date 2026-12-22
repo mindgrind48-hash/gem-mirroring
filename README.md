@@ -1,31 +1,28 @@
 # Gem Mirroring
 
-**Gem Mirroring** is an independent iPhone-to-Windows 11 screen mirroring, low-latency gameplay capture, screen recording, virtual webcam, and standalone Phone Camera Studio suite.
+Gem Mirroring is an iPhone-to-Windows screen-mirroring project.
 
-> **Project Isolation Notice:** Gem Mirroring is a completely separate repository and codebase. It does not share code, build artifacts, or configuration with `Gem Camera`.
+## Current implementation: Wi-Fi screen-mirroring MVP
 
-## Target Reference Environment
+The active MVP targets iOS 27 or later and Windows 11 x64:
 
-* **iPhone:** iPhone 17 Pro Max, iOS 27.3 (USB-C and local Wi-Fi)
-* **Windows PC:** Windows 11 Pro, AMD Ryzen 9 9900X3D, NVIDIA RTX 5070, 32 GB DDR5-6000
+- The iPhone uses Apple's ScreenCaptureKit system sharing picker to request full-display capture.
+- Captured frames are converted to JPEG and sent over a local TCP connection.
+- The Windows WinUI 3 app listens on TCP port 49000 and displays received frames.
+- Both devices must be connected to the same Wi-Fi network.
 
-## Milestone 1 Status (Foundation Only)
+### First MVP limitations
 
-This repository currently contains **Milestone 1**:
-* Repository structure for iOS (`Swift`/`SwiftUI`, `ReplayKit` Broadcast Upload Extension, `PhoneCameraStudio` module, shared `GEMM v1` Swift Package) and Windows (`C#`/`.NET 8`/`WinUI 3`, native `C++20` media engine, Windows Media Foundation Virtual Camera module).
-* Authoritative technical feasibility and iOS 27.3 limitations documentation.
-* `GEMM v1` binary packet specification and JSON Schemas.
-* Cross-language `GEMM v1` binary packet codec implementations (`Swift`, `C#`, `C++20`) and unit test suites.
-* GitHub Actions CI workflows for protocol validation, Windows builds/tests, and iOS builds/tests.
+This first end-to-end implementation is intentionally narrow: up to 1280 pixels on the longest edge, 15 FPS, JPEG video only. It does not yet implement audio, USB/usbmuxd, TLS pairing, H.264/HEVC hardware encoding, NVDEC/NVENC, recording, virtual-camera output, or Phone Camera Studio. It is not yet validated on physical iPhone/Windows hardware.
 
-Screen capture, camera streaming, USB/Wi-Fi transport, NVDEC/NVENC pipelines, WASAPI mixing, and virtual camera streaming are **not yet implemented** in Milestone 1 and will be built in subsequent milestones. See [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) for exact verification status.
+## Build status
 
-## Documentation Index
+GitHub Actions verifies protocol tests, iOS simulator/device builds, Windows compilation, and Windows app startup. A green build is not a substitute for an end-to-end test with a physical iPhone and Windows PC.
 
-* [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — End-to-end system, media, transport, and security architecture
-* [`docs/TECHNICAL_FEASIBILITY.md`](docs/TECHNICAL_FEASIBILITY.md) — Capability matrix (`VERIFIED`, `NEEDS PROTOTYPE`, `UNSUPPORTED`)
-* [`docs/IOS_LIMITATIONS.md`](docs/IOS_LIMITATIONS.md) — iOS 27.3 ReplayKit deprecation, ScreenCaptureKit, memory caps, BGMI audio, and control restrictions
-* [`docs/WINDOWS_BUILD.md`](docs/WINDOWS_BUILD.md) — Local Windows 11 build prerequisites and macOS/Xcode CI signing guide
-* [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) — Documented engineering and platform constraints
-* [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) — Honest implementation, compilation, unit test, and hardware verification ledger
-* [`protocol/Documentation/GEMM_V1_SPEC.md`](protocol/Documentation/GEMM_V1_SPEC.md) — `GEMM v1` wire protocol specification
+## Documentation
+
+- docs/WIFI_MIRRORING_MVP.md — setup and MVP limits
+- docs/ARCHITECTURE.md — planned full architecture
+- docs/KNOWN_LIMITATIONS.md — implementation gaps
+- docs/TEST_REPORT.md — verification ledger
+- protocol/Documentation/GEMM_V1_SPEC.md — packet framing

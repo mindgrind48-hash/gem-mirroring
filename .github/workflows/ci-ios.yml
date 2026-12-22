@@ -12,14 +12,14 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-ios-${{ github.ref }}
+  group: ci-ios-\${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-and-test-ios:
-    name: Build and Test iOS (Simulator)
+    name: Build and Test iOS 27 (Simulator + Unsigned IPA)
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -56,15 +56,11 @@ jobs:
           set -euo pipefail
           xcodegen generate --spec project.yml
 
-      - name: Verify XcodeGen did not overwrite tracked plists or entitlements
+      - name: Verify generated project preserves tracked app metadata
         working-directory: ios
         run: |
           set -euo pipefail
-          git diff --exit-code -- \
-            GemMirroring/Info.plist \
-            GemMirroring/GemMirroring.entitlements \
-            BroadcastUploadExtension/Info.plist \
-            BroadcastUploadExtension/BroadcastUploadExtension.entitlements
+          git diff --exit-code -- GemMirroring/Info.plist
 
       - name: Select an available iPhone Simulator
         id: select-simulator
@@ -105,63 +101,41 @@ jobs:
                if "Pro" not in device["name"] and "Air" not in device["name"]),
               iphones[0],
           )
-          udid = preferred["udid"]
-          name = preferred["name"]
-          print(f"{udid}|{name}|{runtime_id}")
+          print(f"{preferred['udid']}|{preferred['name']}|{runtime_id}")
           PY
           )"
+          SIM_UDID="$(echo "$SIM_INFO" | cut -d'|' -f1)"
+          SIM_NAME="$(echo "$SIM_INFO" | cut -d'|' -f2)"
+          SIM_RUNTIME="$(echo "$SIM_INFO" | cut -d'|' -f3)"
+          echo "Selected Simulator: $SIM_NAME ($SIM_UDID) on $SIM_RUNTIME"
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
 
-          SIM_UDID="${SIM_INFO%%|*}"
-          REST="${SIM_INFO#*|}"
-          SIM_NAME="${REST%%|*}"
-          SIM_RUNTIME="${REST#*|}"
-
-          echo "Selected Simulator: ${SIM_NAME} (${SIM_UDID}) on ${SIM_RUNTIME}"
-          echo "udid=${SIM_UDID}" >> "$GITHUB_OUTPUT"
-          echo "name=${SIM_NAME}" >> "$GITHUB_OUTPUT"
-
-      - name: Build iOS Simulator targets (unsigned)
+      - name: Build iOS Simulator app and tests
         working-directory: ios
         run: |
           set -euo pipefail
           xcodebuild build-for-testing \
             -project GemMirroring.xcodeproj \
             -scheme GemMirroring \
-            -destination "platform=iOS Simulator,id=${{ steps.select-simulator.outputs.udid }}" \
+            -destination "platform=iOS Simulator,id=\${{ steps.select-simulator.outputs.udid }}" \
             -configuration Debug \
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-      - name: Verify embedded Broadcast Upload Extension metadata
+      - name: Verify iOS 27 ScreenCaptureKit app configuration
         working-directory: ios
         run: |
           set -euo pipefail
           APP_PATH="build/DerivedData/Build/Products/Debug-iphonesimulator/GemMirroring.app"
-          EXT_PATH="$APP_PATH/PlugIns/BroadcastUploadExtension.appex"
-          APP_PLIST="$APP_PATH/Info.plist"
-          EXT_PLIST="$EXT_PATH/Info.plist"
-
-          test -d "$APP_PATH" || { echo "ERROR: app product missing: $APP_PATH"; exit 1; }
-          test -d "$EXT_PATH" || { echo "ERROR: extension is not embedded at $EXT_PATH"; find "$APP_PATH" -maxdepth 4 -print; exit 1; }
-          test -f "$APP_PLIST" && test -f "$EXT_PLIST"
-          plutil -lint "$APP_PLIST" "$EXT_PLIST"
-
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PLIST"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$EXT_PLIST"
-          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST"
-          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPrincipalClass' "$EXT_PLIST"
-
-          APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST")"
-          EXT_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PLIST")"
-          EXT_TYPE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$EXT_PLIST")"
-          EXT_POINT="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST")"
+          test -d "$APP_PATH"
+          plutil -lint "$APP_PATH/Info.plist"
+          APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
+          BACKGROUND_MODE="$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$APP_PATH/Info.plist")"
           test "$APP_ID" = "com.gemmirroring.app"
-          test "$EXT_ID" = "com.gemmirroring.app.BroadcastUploadExtension"
-          test "$EXT_TYPE" = "XPC!"
-          test "$EXT_POINT" = "com.apple.broadcast-services-upload"
+          test "$BACKGROUND_MODE" = "screen-capture"
+          echo "Verified $APP_ID with screen-capture background mode."
 
       - name: Run XCTest on iPhone Simulator
         working-directory: ios
@@ -170,7 +144,7 @@ jobs:
           xcodebuild test-without-building \
             -project GemMirroring.xcodeproj \
             -scheme GemMirroring \
-            -destination "platform=iOS Simulator,id=${{ steps.select-simulator.outputs.udid }}" \
+            -destination "platform=iOS Simulator,id=\${{ steps.select-simulator.outputs.udid }}" \
             -configuration Debug \
             -derivedDataPath build/DerivedData \
             -resultBundlePath build/TestResults.xcresult \
@@ -197,13 +171,12 @@ jobs:
         run: |
           set -euo pipefail
           APP_PATH="build/GemMirroring-unsigned.xcarchive/Products/Applications/GemMirroring.app"
-          EXT_PATH="$APP_PATH/PlugIns/BroadcastUploadExtension.appex"
           test -d "$APP_PATH"
-          test -d "$EXT_PATH"
-          plutil -lint "$APP_PATH/Info.plist" "$EXT_PATH/Info.plist"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")" = "com.gemmirroring.app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PATH/Info.plist")" = "com.gemmirroring.app.BroadcastUploadExtension"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PATH/Info.plist")" = "com.apple.broadcast-services-upload"
+          plutil -lint "$APP_PATH/Info.plist"
+          APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
+          BACKGROUND_MODE="$(/usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes:0' "$APP_PATH/Info.plist")"
+          test "$APP_ID" = "com.gemmirroring.app"
+          test "$BACKGROUND_MODE" = "screen-capture"
           rm -rf build/ipa-staging
           mkdir -p build/ipa-staging/Payload
           ditto "$APP_PATH" build/ipa-staging/Payload/GemMirroring.app
@@ -211,7 +184,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent Payload ../GemMirroring-unsigned.ipa
           cd ..
           test -s GemMirroring-unsigned.ipa
-          unzip -l GemMirroring-unsigned.ipa | grep -F "Payload/GemMirroring.app/PlugIns/BroadcastUploadExtension.appex/Info.plist"
+          unzip -l GemMirroring-unsigned.ipa | grep -F "Payload/GemMirroring.app/GemMirroring"
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4

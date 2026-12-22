@@ -2,7 +2,7 @@ name: GemMirroring
 options:
   bundleIdPrefix: com.gemmirroring
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "27.0"
 
 packages:
   GemMirroringProtocol:
@@ -11,8 +11,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
 
 targets:
   GemMirroring:
@@ -26,8 +26,6 @@ targets:
       - path: PhoneCameraStudio
     dependencies:
       - package: GemMirroringProtocol
-      - target: BroadcastUploadExtension
-        embed: true
     scheme:
       testTargets:
         - GemMirroringTests
@@ -36,31 +34,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app
         INFOPLIST_FILE: GemMirroring/Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: GemMirroring/GemMirroring.entitlements
-        TARGETED_DEVICE_FAMILY: "1,2"
-
-  BroadcastUploadExtension:
-    type: app-extension
-    platform: iOS
-    sources:
-      - path: BroadcastUploadExtension
-        excludes:
-          - "Info.plist"
-          - "*.entitlements"
-    dependencies:
-      - package: GemMirroringProtocol
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app.BroadcastUploadExtension
-        INFOPLIST_FILE: BroadcastUploadExtension/Info.plist
-        GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: BroadcastUploadExtension/BroadcastUploadExtension.entitlements
-        APPLICATION_EXTENSION_API_ONLY: YES
-        SKIP_INSTALL: YES
-        LD_RUNPATH_SEARCH_PATHS:
-          - "$(inherited)"
-          - "@executable_path/Frameworks"
-          - "@executable_path/../../Frameworks"
         TARGETED_DEVICE_FAMILY: "1,2"
 
   GemMirroringTests:

@@ -1,31 +1,59 @@
 import SwiftUI
-import GemMirroringProtocol
 
 @main
 struct GemMirroringApp: App {
     var body: some Scene {
         WindowGroup {
-            FoundationStatusView()
+            ScreenMirroringView()
         }
     }
 }
 
-/// Honest Milestone 1 entry view. Contains no simulated mirroring, camera, or connection controls.
-private struct FoundationStatusView: View {
+private struct ScreenMirroringView: View {
+    @StateObject private var session = ScreenMirrorSession()
+    @State private var pcAddress = UserDefaults.standard.string(forKey: "GemMirroring.PCAddress") ?? ""
+
     var body: some View {
         NavigationStack {
-            List {
-                Section("Application") {
-                    LabeledContent("Product", value: "Gem Mirroring")
-                    LabeledContent("Protocol", value: "GEMM v\(GemmPacketHeader.currentVersion)")
-                    LabeledContent("Header Size", value: "\(GemmPacketHeader.byteSize) bytes")
+            Form {
+                Section("Windows PC") {
+                    TextField("PC IPv4 address (for example 192.168.1.20)", text: $pcAddress)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.decimalPad)
+
+                    Button {
+                        UserDefaults.standard.set(pcAddress.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                  forKey: "GemMirroring.PCAddress")
+                        session.start(host: pcAddress)
+                    } label: {
+                        Label("Start screen mirroring", systemImage: "airplayvideo")
+                    }
+                    .disabled(pcAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button(role: .destructive) {
+                        session.stop()
+                    } label: {
+                        Label("Stop mirroring", systemImage: "stop.circle")
+                    }
+
+                    Text(session.status)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("mirrorStatus")
                 }
 
-                Section("Milestone 1 Status") {
-                    LabeledContent("Protocol Framing", value: "Implemented")
-                    LabeledContent("Screen Capture Pipeline", value: "Pending Milestone 3")
-                    LabeledContent("USB / Wi-Fi Transport", value: "Pending Milestone 4")
-                    LabeledContent("Phone Camera Studio", value: "Pending Milestone 7")
+                Section("Connection steps") {
+                    Label("Connect the iPhone and PC to the same Wi-Fi network.", systemImage: "wifi")
+                    Label("On Windows, start the Gem Mirroring receiver first.", systemImage: "desktopcomputer")
+                    Label("Enter one of the PC IPv4 addresses shown in the Windows app.", systemImage: "number")
+                    Label("Tap Start, then choose Entire Screen in Apple's sharing picker.", systemImage: "rectangle.dashed")
+                }
+
+                Section("First-release limits") {
+                    Text("This is a Wi-Fi video-only preview: up to 720p at 15 FPS using JPEG frames. USB, audio, hardware H.264 encoding, recording, and virtual-camera output are not included yet.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Gem Mirroring")
