@@ -199,7 +199,7 @@ private:
 };
 
 class GemVirtualCameraSource final :
-    public RuntimeClass<RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IMFMediaSourceEx> {
+    public RuntimeClass<RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IMFMediaSourceEx, IMFGetService, IKsControl> {
 public:
     HRESULT Initialize() {
         HRESULT hr = MFCreateEventQueue(&events_);
@@ -265,6 +265,35 @@ public:
         (void)manager;
         if (state_ == State::Shutdown) return MF_E_SHUTDOWN;
         return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE GetService(REFGUID service, REFIID interfaceId, LPVOID* object) override {
+        (void)service;
+        (void)interfaceId;
+        if (!object) return E_POINTER;
+        *object = nullptr;
+        if (state_ == State::Shutdown) return MF_E_SHUTDOWN;
+        return MF_E_UNSUPPORTED_SERVICE;
+    }
+    HRESULT STDMETHODCALLTYPE KsProperty(PKSPROPERTY property, ULONG propertyLength,
+                                           LPVOID propertyData, ULONG dataLength,
+                                           ULONG* bytesReturned) override {
+        (void)property; (void)propertyLength; (void)propertyData; (void)dataLength;
+        if (bytesReturned) *bytesReturned = 0;
+        return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+    }
+    HRESULT STDMETHODCALLTYPE KsMethod(PKSMETHOD method, ULONG methodLength,
+                                         LPVOID methodData, ULONG dataLength,
+                                         ULONG* bytesReturned) override {
+        (void)method; (void)methodLength; (void)methodData; (void)dataLength;
+        if (bytesReturned) *bytesReturned = 0;
+        return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+    }
+    HRESULT STDMETHODCALLTYPE KsEvent(PKSEVENT event, ULONG eventLength,
+                                        LPVOID eventData, ULONG dataLength,
+                                        ULONG* bytesReturned) override {
+        (void)event; (void)eventLength; (void)eventData; (void)dataLength;
+        if (bytesReturned) *bytesReturned = 0;
+        return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
     }
     HRESULT STDMETHODCALLTYPE CreatePresentationDescriptor(IMFPresentationDescriptor** descriptor) override {
         if (!descriptor) return E_POINTER;
