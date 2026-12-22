@@ -34,7 +34,7 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 | Hidden control bar | Hide/show receiver menu bar via H and View menu | Validate usability in real receiver session. |
 | Control iPhone from PC | Not implemented | Investigate the documented Bluetooth peripheral route. Show explicit compatibility status; do not fake touch injection where iOS blocks it. |
 | Keyboard/mouse mobile gaming | DouWan lists this for Android wired only | Not part of the iPhone implementation. Android sender/control support requires a separate Android port. |
-| Multi-device mirroring | Not implemented; receiver currently serves a single active stream | Support 2 devices initially, with isolated session/decoder/render state. Only raise the cap after memory and performance testing. The marketing page says 128 in one section, while its plan comparison says 2 Free / 10 VIP; use 2 as the first verified target. |
+| Multi-device mirroring | Implemented in code as up to two isolated receiver child processes/windows; Windows compile and two-device hardware test pending | Each phone has its own decoder, window, audio queue and recording filename. Verify two simultaneous streams and resource use before marking integration-tested. The reference plan comparison says 2 Free / 10 VIP; use 2 as the first verified target. |
 | Mirrored-screen virtual webcam for OBS / Zoom / Discord | OBS Window Capture → OBS Virtual Camera workflow and in-app Help instructions added; native Gem Windows virtual-camera driver not implemented | The OBS path publishes the mirrored receiver window (not the phone camera). A native Media Foundation virtual-camera driver remains a later task. |
 | Audio to PC | ReplayKit app-audio PCM frames and Windows WASAPI playback added; Windows compile passed. Audio menu/A mute control. | Latest iOS audio-source compile is pending; then verify playback and A/V sync on the actual iPhone/PC. Microphone audio is intentionally excluded. Bluetooth audio routing is a separate future transport. |
 | Hardware decoding | D3D11VA attempted with FFmpeg software fallback | Add decoder diagnostics and a setting/guide; never disable a user's GPU globally. |
@@ -69,8 +69,8 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 - Test the exact iPhone 17 Pro Max / Windows 11 combination and cable types.
 
 ### Stage 4 — Multiple devices and virtual camera
-- Two independent receiver sessions with separate decoders and windows.
-- Load-test the two-device limit and define a safe supported cap.
+- Up to two independent receiver processes/windows with separate decoder, audio, quality and recording state (implementation added; CI and hardware validation pending).
+- Load-test the two-device limit and resource use; do not raise the cap until stable.
 - Native Windows Media Foundation virtual camera exposing the mirrored phone screen feed to OBS/Zoom/Discord (the documented OBS Window Capture workaround is available in the meantime).
 - Verify camera consumers and multiple simultaneous viewers.
 
