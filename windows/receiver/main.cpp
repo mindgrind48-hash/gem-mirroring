@@ -58,6 +58,9 @@ static std::atomic<uint64_t> sFrames{0}, sBytes{0}, sDropped{0}, sDecodeNsSum{0}
 static std::atomic<int> sW{0}, sH{0}, sCodec{0}, sStreamRot{0}, sHw{0}, sConnected{0}, sFps{0};
 static std::atomic<double> sOneWayMs{-1}, sRttMs{-1};
 static std::atomic<bool> gRecord{false};
+static std::atomic<uint8_t> gTargetFps{60};
+static std::atomic<uint32_t> gTargetBitrateKbps{20000};
+static std::atomic<bool> gPreferHevc{false};
 static std::string gStatus = "starting";
 static std::mutex gStatusM;
 static void setStatus(const std::string& s) { std::lock_guard<std::mutex> g(gStatusM); gStatus = s; }
@@ -364,7 +367,12 @@ static void handleConnection(SOCKET s) {
         case ss::Type::Hello: {
           auto h = ss::decodeHello(fr.payload);
           if (!h || h->role != 0 || !(h->codecMask & 3) || h->protoMin > 1 || h->protoMax < 1) { sendMsg(s, ss::Type::Bye, ss::encode(ss::Bye{1, "incompatible"})); stop = true; break; }
-          ss::HelloAck a; a.codec = (h->codecMask & 1) ? ss::Codec::H264 : ss::Codec::HEVC; a.width = h->maxW; a.height = h->maxH; a.fps = h->maxFps;
+          ss::HelloAck a;
+          bool hevcAvailable = (h->codecMask & 2) != 0;
+          a.codec = (gPreferHevc.load() && hevcAvailable) ? ss::Codec::HEVC : ss::Codec::H264;
+          a.width = 0; a.height = 0;  // zero means keep the phone's native captured dimensions
+          a.fps = gTargetFps.load();
+          a.bitrateKbps = gTargetBitrateKbps.load();
           codec = a.codec; sendMsg(s, ss::Type::HelloAck, ss::encode(a));
           setStatus("sender: " + h->name);
           break;
@@ -560,6 +568,14 @@ enum : UINT {
   IDM_VIEW_FULLSCREEN,
   IDM_VIEW_HIDE_CONTROLS,
   IDM_RECORD_TOGGLE,
+  IDM_FPS_30,
+  IDM_FPS_60,
+  IDM_FPS_120,
+  IDM_BITRATE_8,
+  IDM_BITRATE_20,
+  IDM_BITRATE_40,
+  IDM_CODEC_H264,
+  IDM_CODEC_HEVC,
   IDM_HELP_SHORTCUTS
 };
 
@@ -583,6 +599,21 @@ static HMENU buildMainMenu() {
   AppendMenuW(recording, MF_STRING, IDM_RECORD_TOGGLE, L"Start / Stop MP4 recording    F9");
   AppendMenuW(root, MF_POPUP, (UINT_PTR)recording, L"&Recording");
 
+  HMENU quality = CreatePopupMenu();
+  AppendMenuW(quality, MF_STRING, IDM_FPS_30, L"Frame rate cap: 30 FPS");
+  AppendMenuW(quality, MF_STRING, IDM_FPS_60, L"Frame rate cap: 60 FPS");
+  AppendMenuW(quality, MF_STRING, IDM_FPS_120, L"Frame rate cap: 120 FPS (if phone supplies it)");
+  AppendMenuW(quality, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(quality, MF_STRING, IDM_BITRATE_8, L"Bitrate: 8 Mbps");
+  AppendMenuW(quality, MF_STRING, IDM_BITRATE_20, L"Bitrate: 20 Mbps");
+  AppendMenuW(quality, MF_STRING, IDM_BITRATE_40, L"Bitrate: 40 Mbps");
+  AppendMenuW(root, MF_POPUP, (UINT_PTR)quality, L"&Quality");
+
+  HMENU codec = CreatePopupMenu();
+  AppendMenuW(codec, MF_STRING, IDM_CODEC_H264, L"Prefer H.264");
+  AppendMenuW(codec, MF_STRING, IDM_CODEC_HEVC, L"Prefer H.265 / HEVC");
+  AppendMenuW(root, MF_POPUP, (UINT_PTR)codec, L"&Codec");
+
   HMENU help = CreatePopupMenu();
   AppendMenuW(help, MF_STRING, IDM_HELP_SHORTCUTS, L"Keyboard shortcuts");
   AppendMenuW(root, MF_POPUP, (UINT_PTR)help, L"&Help");
@@ -605,6 +636,14 @@ static void handleMenuCommand(HWND h, UINT command) {
     case IDM_VIEW_FULLSCREEN: toggleFullscreen(h); break;
     case IDM_VIEW_HIDE_CONTROLS: setControlsVisible(h, false); break;
     case IDM_RECORD_TOGGLE: gRecord = !gRecord.load(); break;
+    case IDM_FPS_30: gTargetFps = 30; setStatus("30 FPS cap selected; restart the iPhone broadcast to apply."); break;
+    case IDM_FPS_60: gTargetFps = 60; setStatus("60 FPS cap selected; restart the iPhone broadcast to apply."); break;
+    case IDM_FPS_120: gTargetFps = 120; setStatus("120 FPS requested; actual delivery depends on iOS capture. Restart the broadcast to apply."); break;
+    case IDM_BITRATE_8: gTargetBitrateKbps = 8000; setStatus("8 Mbps selected; restart the iPhone broadcast to apply."); break;
+    case IDM_BITRATE_20: gTargetBitrateKbps = 20000; setStatus("20 Mbps selected; restart the iPhone broadcast to apply."); break;
+    case IDM_BITRATE_40: gTargetBitrateKbps = 40000; setStatus("40 Mbps selected; restart the iPhone broadcast to apply."); break;
+    case IDM_CODEC_H264: gPreferHevc = false; setStatus("H.264 preferred; restart the iPhone broadcast to apply."); break;
+    case IDM_CODEC_HEVC: gPreferHevc = true; setStatus("HEVC preferred; H.264 fallback if unavailable. Restart the broadcast to apply."); break;
     case IDM_HELP_SHORTCUTS:
       MessageBoxW(h,
         L"M: cycle Fit / Stretch / Crop / Original\\n"
@@ -615,7 +654,8 @@ static void handleMenuCommand(HWND h, UINT command) {
         L"Esc: leave fullscreen\\n"
         L"T: always on top\\n"
         L"F9: start / stop recording\\n"
-        L"H: show / hide this control bar",
+        L"H: show / hide this control bar\\n"
+        L"Quality and codec choices apply to the next connection",
         L"Gem Mirroring controls", MB_OK | MB_ICONINFORMATION);
       break;
   }
