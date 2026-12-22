@@ -27,6 +27,7 @@
 
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
@@ -60,6 +61,143 @@ static std::atomic<bool> gRecord{false};
 static std::string gStatus = "starting";
 static std::mutex gStatusM;
 static void setStatus(const std::string& s) { std::lock_guard<std::mutex> g(gStatusM); gStatus = s; }
+
+
+static std::string ffmpegError(int code) {
+  char text[AV_ERROR_MAX_STRING_SIZE] = {};
+  av_strerror(code, text, sizeof(text));
+  return std::string(text);
+}
+
+// Convert the captured Annex-B elementary stream to a standard MP4 file.
+// The raw stream is retained if FFmpeg cannot safely remux it.
+static bool remuxRecordingToMp4(const std::string& rawPath, const std::string& mp4Path) {
+  AVFormatContext* input = nullptr;
+  AVFormatContext* output = nullptr;
+  AVPacket* packet = nullptr;
+  AVDictionary* inputOptions = nullptr;
+  bool outputOpened = false;
+  bool success = false;
+  int videoIndex = -1;
+
+  av_dict_set(&inputOptions, "framerate", "60", 0);
+  int result = avformat_open_input(&input, rawPath.c_str(), nullptr, &inputOptions);
+  av_dict_free(&inputOptions);
+  if (result < 0) {
+    setStatus("Recording saved as raw stream; MP4 input error: " + ffmpegError(result));
+    goto cleanup;
+  }
+
+  result = avformat_find_stream_info(input, nullptr);
+  if (result < 0) {
+    setStatus("Recording saved as raw stream; MP4 probe error: " + ffmpegError(result));
+    goto cleanup;
+  }
+
+  videoIndex = av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+  if (videoIndex < 0) {
+    setStatus("Recording saved as raw stream; no video stream found for MP4.");
+    goto cleanup;
+  }
+
+  result = avformat_alloc_output_context2(&output, nullptr, "mp4", mp4Path.c_str());
+  if (result < 0 || !output) {
+    setStatus("Recording saved as raw stream; MP4 container unavailable.");
+    goto cleanup;
+  }
+
+  {
+    AVStream* source = input->streams[videoIndex];
+    AVStream* destination = avformat_new_stream(output, nullptr);
+    if (!destination) {
+      setStatus("Recording saved as raw stream; could not create MP4 stream.");
+      goto cleanup;
+    }
+    result = avcodec_parameters_copy(destination->codecpar, source->codecpar);
+    if (result < 0) {
+      setStatus("Recording saved as raw stream; codec copy failed: " + ffmpegError(result));
+      goto cleanup;
+    }
+    destination->codecpar->codec_tag = 0;
+    destination->time_base = source->time_base.num > 0 && source->time_base.den > 0
+      ? source->time_base : AVRational{1, 60};
+    destination->avg_frame_rate = AVRational{60, 1};
+  }
+
+  if (!(output->oformat->flags & AVFMT_NOFILE)) {
+    result = avio_open(&output->pb, mp4Path.c_str(), AVIO_FLAG_WRITE);
+    if (result < 0) {
+      setStatus("Recording saved as raw stream; MP4 file error: " + ffmpegError(result));
+      goto cleanup;
+    }
+    outputOpened = true;
+  }
+
+  result = avformat_write_header(output, nullptr);
+  if (result < 0) {
+    setStatus("Recording saved as raw stream; MP4 header error: " + ffmpegError(result));
+    goto cleanup;
+  }
+
+  packet = av_packet_alloc();
+  if (!packet) {
+    setStatus("Recording saved as raw stream; packet allocation failed.");
+    goto cleanup;
+  }
+
+  {
+    AVStream* source = input->streams[videoIndex];
+    AVStream* destination = output->streams[0];
+    int64_t fallbackPts = 0;
+    unsigned int packetCount = 0;
+    while ((result = av_read_frame(input, packet)) >= 0) {
+      if (packet->stream_index != videoIndex) {
+        av_packet_unref(packet);
+        continue;
+      }
+      if (packet->pts == AV_NOPTS_VALUE && packet->dts == AV_NOPTS_VALUE) {
+        packet->pts = fallbackPts;
+        packet->dts = fallbackPts;
+      } else {
+        if (packet->pts == AV_NOPTS_VALUE) packet->pts = packet->dts;
+        if (packet->dts == AV_NOPTS_VALUE) packet->dts = packet->pts;
+      }
+      if (packet->duration <= 0) packet->duration = 1;
+      fallbackPts = std::max(fallbackPts, packet->pts + packet->duration);
+      packet->stream_index = destination->index;
+      packet->pos = -1;
+      av_packet_rescale_ts(packet, source->time_base, destination->time_base);
+      int writeResult = av_interleaved_write_frame(output, packet);
+      av_packet_unref(packet);
+      if (writeResult < 0) {
+        result = writeResult;
+        break;
+      }
+      ++packetCount;
+    }
+    if (result == AVERROR_EOF && packetCount > 0) {
+      result = av_write_trailer(output);
+      if (result >= 0) success = true;
+    } else if (result >= 0 && packetCount == 0) {
+      setStatus("Recording saved as raw stream; MP4 contained no video packets.");
+    }
+  }
+
+  if (success) {
+    DeleteFileA(rawPath.c_str());
+    setStatus("Recording saved: " + mp4Path);
+  } else if (result < 0 && result != AVERROR_EOF) {
+    setStatus("MP4 conversion failed; raw recording kept: " + ffmpegError(result));
+  }
+
+cleanup:
+  if (packet) av_packet_free(&packet);
+  if (outputOpened && output) avio_closep(&output->pb);
+  if (output) avformat_free_context(output);
+  if (input) avformat_close_input(&input);
+  if (!success) DeleteFileA(mp4Path.c_str());
+  return success;
+}
 
 // ---------------- decoder ----------------
 static enum AVPixelFormat getHwFormat(AVCodecContext*, const enum AVPixelFormat* f) {
@@ -201,6 +339,7 @@ static void handleConnection(SOCKET s) {
   bool haveCfg = false; ss::Codec codec = ss::Codec::H264;
   int64_t bestRtt = INT64_MAX, offset = 0; uint64_t nextPing = 0; double ema = -1;
   std::ofstream rec; bool recWaitKey = false;
+  std::string recRawPath, recMp4Path;
   sConnected = 1; sFrames = 0; sDropped = 0; sBytes = 0; sDecodeCount = 0; sDecodeNsSum = 0; sOneWayMs = -1;
   uint64_t lastRx = nowNs();
   setStatus("connected");
@@ -251,9 +390,15 @@ static void handleConnection(SOCKET s) {
             CreateDirectoryA((std::string(dir.substr(0, dir.rfind('\\')))).c_str(), nullptr); CreateDirectoryA(dir.c_str(), nullptr);
             SYSTEMTIME st; GetLocalTime(&st); char fn[64];
             snprintf(fn, sizeof fn, "\\%04d%02d%02d-%02d%02d%02d.%s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, codec == ss::Codec::H264 ? "h264" : "hevc");
-            rec.open(dir + fn, std::ios::binary); recWaitKey = true;
+            recRawPath = dir + fn;
+            recMp4Path = recRawPath.substr(0, recRawPath.find_last_of('.')) + ".mp4";
+            rec.open(recRawPath, std::ios::binary); recWaitKey = true;
           }
-          if (!wantRec && rec.is_open()) rec.close();
+          if (!wantRec && rec.is_open()) {
+            rec.close();
+            if (!recRawPath.empty()) remuxRecordingToMp4(recRawPath, recMp4Path);
+            recRawPath.clear(); recMp4Path.clear();
+          }
           if (rec.is_open()) { if (v->keyframe) recWaitKey = false; if (!recWaitKey) rec.write((const char*)v->data.data(), std::streamsize(v->data.size())); }
           Item it; it.data = std::move(v->data); it.sendNs = v->sendTimeNs; it.recvNs = rt; it.key = v->keyframe;
           {
@@ -280,6 +425,11 @@ static void handleConnection(SOCKET s) {
     if (haveCfg && t >= nextPing) { sendMsg(s, ss::Type::Ping, ss::encode(ss::Ping{nowNs()})); nextPing = t + 500000000ull; if (bestRtt != INT64_MAX && (nextPing / 500000000ull) % 20 == 0) bestRtt = INT64_MAX; }
     if (gRequestKey.exchange(false)) sendMsg(s, ss::Type::RequestKeyframe, {});
   }
+  if (rec.is_open()) {
+    rec.close();
+    if (!recRawPath.empty()) remuxRecordingToMp4(recRawPath, recMp4Path);
+  }
+  gRecord = false;
   sConnected = 0; closesocket(s);
 }
 
@@ -430,7 +580,7 @@ static HMENU buildMainMenu() {
   AppendMenuW(root, MF_POPUP, (UINT_PTR)view, L"&View");
 
   HMENU recording = CreatePopupMenu();
-  AppendMenuW(recording, MF_STRING, IDM_RECORD_TOGGLE, L"Start / Stop recording    F9");
+  AppendMenuW(recording, MF_STRING, IDM_RECORD_TOGGLE, L"Start / Stop MP4 recording    F9");
   AppendMenuW(root, MF_POPUP, (UINT_PTR)recording, L"&Recording");
 
   HMENU help = CreatePopupMenu();
