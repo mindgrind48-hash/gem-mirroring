@@ -14,7 +14,7 @@ target_compile_definitions(GemMirroring.VirtualCam PRIVATE
 )
 
 target_include_directories(GemMirroring.VirtualCam PRIVATE
-  \${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
 target_link_libraries(GemMirroring.VirtualCam PRIVATE
