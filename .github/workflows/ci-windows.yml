@@ -39,6 +39,20 @@ jobs:
           $root = (Get-ChildItem ffmpeg -Directory | Select-Object -First 1).FullName
           "FFROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      - name: Install libusbmuxd iproxy for USB mirroring
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-libusbmuxd
+
+      - name: Locate USB bridge runtime
+        shell: pwsh
+        run: |
+          $bin = (msys2 -c 'cygpath -w /ucrt64/bin' | Select-Object -Last 1).Trim()
+          if (-not (Test-Path (Join-Path $bin 'iproxy.exe'))) { throw 'MSYS2 libusbmuxd did not install iproxy.exe.' }
+          "USBBIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
       - name: Build protocol library and tests
         shell: pwsh
         run: |
@@ -68,7 +82,16 @@ jobs:
             if (-not $dll) { throw "Missing FFmpeg runtime DLL: $name" }
             Copy-Item $dll.FullName 'dist/ScreenShareReceiver/'
           }
+          # iproxy and its UCRT64 runtime DLLs provide the USB-C/usbmux port bridge.
+          Copy-Item "$env:USBBIN/iproxy.exe" 'dist/ScreenShareReceiver/'
+          Get-ChildItem "$env:USBBIN" -Filter '*.dll' | Copy-Item -Destination 'dist/ScreenShareReceiver/' -Force
           Copy-Item 'windows/README.txt' 'dist/ScreenShareReceiver/'
+          @'
+          Third-party USB transport:
+          - iproxy / libusbmuxd (LGPL-2.1-or-later): https://github.com/libimobiledevice/libusbmuxd
+          - Windows also requires Apple Mobile Device Service, provided by Apple Devices or iTunes.
+          - Runtime DLLs are from the MSYS2 UCRT64 libusbmuxd dependency set.
+          '@ | Set-Content 'dist/ScreenShareReceiver/USB-THIRD-PARTY-NOTICES.txt'
           Compress-Archive -Path 'dist/ScreenShareReceiver/*' -DestinationPath 'GemMirroring-Windows-x64.zip' -Force
           Get-ChildItem 'dist/ScreenShareReceiver'
           if ((Get-Item 'GemMirroring-Windows-x64.zip').Length -lt 1000000) { throw 'Windows package unexpectedly small.' }
