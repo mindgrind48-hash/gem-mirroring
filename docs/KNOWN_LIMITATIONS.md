@@ -1,19 +1,28 @@
-# Known Limitations
+# Known Limitations — Wi-Fi MVP
 
-This ledger documents both **permanent platform limitations** and **current Milestone 1 scope boundaries**.
+## Included
 
-## Permanent Platform Limitations (iOS & Windows)
-1. **No Arbitrary Touch/Keyboard Control on iOS:** iOS prohibits third-party apps from injecting touch or keystroke events into games such as BGMI.
-2. **No Simultaneous Foreground Game Mirroring + Background Camera Streaming on One iPhone:** iOS interrupts `AVCaptureSession` in the background (`videoDeviceNotAvailableInBackground`).
-3. **DRM Content Blanking:** FairPlay-protected video and secure text input fields are blanked/silenced by iOS.
-4. **No Fake Resolution or Frame-Rate Claims:** Screen mirroring resolution and FPS are bounded by what iOS `ScreenCaptureKit`/`ReplayKit` actually emits; Gem Mirroring will not upscale 1080p buffers and report them as 4K.
-5. **No Native Xcode Builds on Windows:** iOS `.ipa` builds require macOS (GitHub Actions macOS runner, cloud Mac, or local Mac).
-6. **Virtual Camera Admin Registration:** One-time Administrator elevation is required to register/unregister the COM CLSID backing `MFCreateVirtualCamera`.
-7. **Consumer GPU Concurrent NVENC Limit:** Multi-device simultaneous hardware recording is bounded by the RTX 5070 driver's concurrent NVENC session ceiling; overflow sessions fall back to Ryzen 9 9900X3D CPU encoding.
+- iOS 27+ ScreenCaptureKit system picker for full-display capture.
+- Local TCP connection to a manually entered Windows IPv4 address.
+- JPEG frame transport with a 4 MiB maximum.
+- Windows WinUI preview receiver.
+- Bounded sender behavior: while one frame is being sent, newer capture callbacks are dropped rather than queued without limit.
 
-## Milestone 1 Scope Limitations (Pending Upcoming Milestones)
-* Video capture (`ScreenCaptureKit` / `ReplayKit` / `AVFoundation`) is **not yet implemented** (Milestones 3 & 7).
-* USB (`usbmuxd`) and Wi-Fi (Bonjour/TLS/UDP) transports are **not yet implemented** (Milestone 4).
-* D3D11 NVDEC renderer, NVENC MP4 recorder, and WASAPI audio mixer are **not yet implemented** (Milestones 2 & 5).
-* `MFCreateVirtualCamera` COM media source streaming is **not yet implemented** (Milestone 6).
-* No installable `.exe` or `.ipa` binaries exist in Milestone 1.
+## Not included
+
+1. Audio capture or playback.
+2. USB-C/usbmuxd transport or USB/Wi-Fi failover.
+3. Bonjour discovery or authenticated TLS pairing.
+4. H.264/HEVC VideoToolbox encoding or hardware decoding.
+5. Recording, virtual-camera streaming, OBS integration, or Phone Camera Studio.
+6. Multiple simultaneous iPhones.
+7. Physical-device end-to-end verification.
+
+## Platform and network notes
+
+- iOS requires the person to approve screen sharing through Apple's system picker.
+- DRM-protected content and secure input surfaces may be blanked by iOS.
+- Both devices must be on the same reachable LAN. Guest Wi-Fi client isolation can block the connection.
+- TCP port 49000 must be allowed through Windows Defender Firewall on a private network.
+- The preview transport is unencrypted and should only be used on a trusted local network.
+- An unsigned IPA must be signed with a valid Apple development/distribution identity and matching provisioning profile before normal iPhone installation.

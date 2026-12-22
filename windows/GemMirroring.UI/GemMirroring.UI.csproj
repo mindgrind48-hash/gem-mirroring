@@ -20,6 +20,5 @@
 
   <ItemGroup>
     <ProjectReference Include="..\GemMirroring.Core\GemMirroring.Core.csproj" />
-    <ProjectReference Include="..\GemMirroring.Networking\GemMirroring.Networking.csproj" />
   </ItemGroup>
 </Project>

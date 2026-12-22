@@ -9,31 +9,126 @@ on:
     paths:
       - "ios/**"
       - ".github/workflows/ci-ios.yml"
+  workflow_dispatch:
 
 jobs:
   build-and-test-ios:
-    runs-on: macos-15
+    name: Build, Test, and Package iOS 27
+    runs-on: xcode-27
+    timeout-minutes: 50
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run Swift Package protocol tests
-        working-directory: ios/Shared
-        run: swift test --enable-test-discovery
+      - name: Inspect Xcode 27 toolchain
+        run: |
+          set -euo pipefail
+          echo "Architecture: $(uname -m)"
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
 
       - name: Generate Xcode project
         working-directory: ios
-        run: xcodegen generate
+        run: xcodegen generate --spec project.yml
 
-      - name: Build iOS targets (unsigned CI check)
+      - name: Select an available iOS 27 simulator
+        id: simulator
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          import sys
+
+          data = json.loads(subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "--json"],
+              text=True,
+          ))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              match = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$", runtime)
+              if not match:
+                  continue
+              version = tuple(int(x) for x in match.groups() if x is not None)
+              if version[0] < 27:
+                  continue
+              for device in devices:
+                  if device.get("isAvailable") and "iPhone" in device.get("name", ""):
+                      candidates.append((version, device))
+          if not candidates:
+              print("No available iOS 27 iPhone simulator runtime was found.", file=sys.stderr)
+              sys.exit(1)
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          device = candidates[0][1]
+          print(f"Using {device['name']} ({device['udid']})")
+          with open("simulator.txt", "w", encoding="utf-8") as output:
+              output.write(device["udid"])
+          PY
+          echo "udid=$(cat simulator.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and run iOS unit tests
         working-directory: ios
         run: |
-          xcodebuild build \
+          set -euo pipefail
+          xcodebuild test \
             -project GemMirroring.xcodeproj \
             -scheme GemMirroring \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination "platform=iOS Simulator,id=\${{ steps.simulator.outputs.udid }}" \
             -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/GemMirroringTests.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Archive unsigned iOS app
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project GemMirroring.xcodeproj \
+            -scheme GemMirroring \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            -archivePath build/GemMirroring-unsigned.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package and verify unsigned IPA
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          APP_PATH="build/GemMirroring-unsigned.xcarchive/Products/Applications/GemMirroring.app"
+          test -d "$APP_PATH"
+          plutil -lint "$APP_PATH/Info.plist"
+          APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
+          test "$APP_ID" = "com.gemmirroring.app"
+          rm -rf build/ipa-staging
+          mkdir -p build/ipa-staging/Payload
+          ditto "$APP_PATH" build/ipa-staging/Payload/GemMirroring.app
+          cd build/ipa-staging
+          ditto -c -k --sequesterRsrc --keepParent Payload ../GemMirroring-unsigned.ipa
+          cd ..
+          test -s GemMirroring-unsigned.ipa
+          unzip -l GemMirroring-unsigned.ipa | grep -F "Payload/GemMirroring.app/GemMirroring"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: GemMirroring-unsigned-IPA
+          path: ios/build/GemMirroring-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

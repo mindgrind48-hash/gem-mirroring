@@ -29,18 +29,11 @@
     </dict>
     <key>UIBackgroundModes</key>
     <array>
-        <string>audio</string>
         <string>screen-capture</string>
     </array>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Gem Mirroring streams your display to your Windows PC after you approve the system screen-sharing picker.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Gem Mirroring discovers and streams locally to your Windows 11 PC over your local network.</string>
-    <key>NSBonjourServices</key>
-    <array>
-        <string>_gemmirror._tcp</string>
-    </array>
-    <key>NSCameraUsageDescription</key>
-    <string>Gem Mirroring uses the iPhone cameras only when Phone Camera Studio mode is active.</string>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>Gem Mirroring captures microphone audio when enabled for mirroring or Phone Camera Studio.</string>
+    <string>Gem Mirroring sends screen frames to your Windows PC over your local Wi-Fi network.</string>
 </dict>
 </plist>

@@ -9,10 +9,13 @@ on:
     paths:
       - "windows/**"
       - ".github/workflows/ci-windows.yml"
+  workflow_dispatch:
 
 jobs:
-  build-and-test-windows:
+  build-test-and-package:
+    name: Build, Test, and Package Windows Receiver
     runs-on: windows-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -22,23 +25,41 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Restore and build .NET Core, Networking, and Tests
-        run: |
-          dotnet build windows/GemMirroring.Core/GemMirroring.Core.csproj -c Release
-          dotnet build windows/GemMirroring.Networking/GemMirroring.Networking.csproj -c Release
-          dotnet test windows/Tests/GemMirroring.Core.Tests/GemMirroring.Core.Tests.csproj -c Release --verbosity normal
+      - name: Run protocol and framing tests
+        run: dotnet test windows/Tests/GemMirroring.Core.Tests/GemMirroring.Core.Tests.csproj -c Release --verbosity normal
 
-      - name: Build WinUI 3 UI Scaffold (x64)
-        run: |
-          dotnet build windows/GemMirroring.UI/GemMirroring.UI.csproj -c Release -p:Platform=x64
+      - name: Build Windows receiver
+        run: dotnet build windows/GemMirroring.UI/GemMirroring.UI.csproj -c Release -p:Platform=x64
 
-      - name: Configure and build Native C++20 Engine and Tests
+      - name: Publish self-contained Windows x64 receiver
+        shell: pwsh
         run: |
-          cmake -S windows/GemMirroring.Native -B windows/GemMirroring.Native/build -G "Visual Studio 17 2022" -A x64
-          cmake --build windows/GemMirroring.Native/build --config Release
-          ctest --test-dir windows/GemMirroring.Native/build -C Release --output-on-failure
+          $publishDir = "artifacts/GemMirroring-win-x64"
+          dotnet publish windows/GemMirroring.UI/GemMirroring.UI.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:PublishSingleFile=false -o $publishDir
+          $exe = Join-Path $publishDir "GemMirroring.UI.exe"
+          if (!(Test-Path $exe)) { throw "Expected GemMirroring.UI.exe was not produced." }
+          @("@echo off", 'set "APP_DIR=%~dp0"', 'cd /d "%APP_DIR%"', 'start "" "%APP_DIR%GemMirroring.UI.exe"') | Set-Content -Encoding ascii (Join-Path $publishDir "Start-GemMirroring.cmd")
+          @("GEM MIRRORING - WINDOWS WIFI RECEIVER", "", "1. Extract the full ZIP to a folder.", "2. Run Start-GemMirroring.cmd.", "3. Click Start receiver.", "4. Enter one PC IPv4 address in the iPhone app.", "5. Approve Entire Screen in the iPhone system picker.", "", "Both devices must be on the same Wi-Fi. Allow TCP port 49000 through Windows Defender Firewall on a private network when prompted.", "", "Keep all files in this folder; do not move the EXE by itself.") | Set-Content -Encoding utf8 (Join-Path $publishDir "START_HERE.txt")
+          Compress-Archive -Path "$publishDir/*" -DestinationPath "artifacts/GemMirroring-Windows-x64.zip" -Force
 
-      - name: Configure and build Virtual Camera Module Scaffold
+      - name: Smoke-test Windows receiver startup
+        shell: pwsh
         run: |
-          cmake -S windows/GemMirroring.VirtualCam -B windows/GemMirroring.VirtualCam/build -G "Visual Studio 17 2022" -A x64
-          cmake --build windows/GemMirroring.VirtualCam/build --config Release
+          $exe = Join-Path (Resolve-Path "artifacts/GemMirroring-win-x64").Path "GemMirroring.UI.exe"
+          $process = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $process.Refresh()
+            if ($process.HasExited) { throw "Receiver exited during startup with code $($process.ExitCode)." }
+          }
+          finally {
+            if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+          }
+
+      - name: Upload Windows receiver ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: GemMirroring-Windows-x64
+          path: artifacts/GemMirroring-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
