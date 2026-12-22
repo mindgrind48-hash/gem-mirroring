@@ -112,6 +112,10 @@ jobs:
             if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
           }
 
+      - name: Verify two independent phone sessions
+        shell: pwsh
+        run: ./scripts/test_multi_session.ps1
+
       - name: Upload Windows x64 package
         uses: actions/upload-artifact@v4
         with:
