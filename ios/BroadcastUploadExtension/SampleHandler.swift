@@ -24,6 +24,10 @@ class SampleHandler: RPBroadcastSampleHandler {
     private var targetFPS = 60
     private var targetBitrate = 20_000_000
     private var lastOutputPTS = CMTime.invalid
+    private var maxOutputWidth = 0, maxOutputHeight = 0
+    private var inputW = 0, inputH = 0
+    private var outputBufferPool: CVPixelBufferPool?
+    private var pixelTransferSession: VTPixelTransferSession?
     private var rotation: UInt8 = 0
     private var sentRotation: UInt8 = 255
     private var paramSets = Data()
@@ -50,6 +54,9 @@ class SampleHandler: RPBroadcastSampleHandler {
         q.sync {}
         conn?.cancel(); browser?.cancel()
         if let s = session { VTCompressionSessionInvalidate(s) }
+        if let transfer = pixelTransferSession { VTPixelTransferSessionInvalidate(transfer) }
+        pixelTransferSession = nil
+        outputBufferPool = nil
     }
 
     // MARK: network
@@ -109,12 +116,14 @@ class SampleHandler: RPBroadcastSampleHandler {
             var r = ByteReader(payload)
             _ = r.u8()
             let codec = r.u8()
-            _ = r.u16()  // width zero means preserve native screen dimensions
-            _ = r.u16()
+            let requestedMaxWidth = Int(r.u16())  // zero means preserve native screen dimensions
+            let requestedMaxHeight = Int(r.u16())
             let negotiatedFPS = Int(r.u8())
             let bitrateKbps = Int(r.u32())
             lock.lock()
             useHEVC = (codec == 2)
+            maxOutputWidth = requestedMaxWidth
+            maxOutputHeight = requestedMaxHeight
             targetFPS = max(1, min(120, negotiatedFPS == 0 ? 60 : negotiatedFPS))
             targetBitrate = max(1_000_000, min(80_000_000, bitrateKbps == 0 ? 20_000_000 : bitrateKbps * 1000))
             lastOutputPTS = .invalid
@@ -159,8 +168,18 @@ class SampleHandler: RPBroadcastSampleHandler {
             }
         }
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
-        if session == nil || w != encW || h != encH { makeSession(w, h) }
+        if session == nil || w != inputW || h != inputH { makeSession(using: pb) }
         guard let s = session else { return }
+
+        var encodeBuffer = pb
+        if let pool = outputBufferPool, let transfer = pixelTransferSession {
+            var scaledBuffer: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &scaledBuffer) == kCVReturnSuccess,
+                  let scaledBuffer else { return }
+            guard VTPixelTransferSessionTransferImage(transfer, from: pb, to: scaledBuffer) == noErr else { return }
+            encodeBuffer = scaledBuffer
+        }
+
         if rotation != sentRotation { configSent = false }   // re-announce config when orientation changes
         var props: CFDictionary? = nil
         if key { props = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary }
@@ -168,7 +187,7 @@ class SampleHandler: RPBroadcastSampleHandler {
         key = false
         lock.lock(); pending += 1; lock.unlock()
         let capNs = nowNs()
-        let st = VTCompressionSessionEncodeFrame(s, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid,
+        let st = VTCompressionSessionEncodeFrame(s, imageBuffer: encodeBuffer, presentationTimeStamp: pts, duration: .invalid,
                                                  frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, sb in
             guard let self = self else { return }
             guard status == noErr, let sb = sb else { self.lock.lock(); self.pending -= 1; self.lock.unlock(); return }
@@ -177,18 +196,72 @@ class SampleHandler: RPBroadcastSampleHandler {
         if st != noErr { lock.lock(); pending -= 1; lock.unlock() }
     }
 
-    private func makeSession(_ w: Int, _ h: Int) {
+    private func makeSession(using sourceBuffer: CVPixelBuffer) {
         if let old = session { VTCompressionSessionInvalidate(old); session = nil }
+        if let oldTransfer = pixelTransferSession { VTPixelTransferSessionInvalidate(oldTransfer) }
+        pixelTransferSession = nil
+        outputBufferPool = nil
+
+        let sourceWidth = CVPixelBufferGetWidth(sourceBuffer)
+        let sourceHeight = CVPixelBufferGetHeight(sourceBuffer)
+        let pixelFormat = CVPixelBufferGetPixelFormatType(sourceBuffer)
+        lock.lock()
+        let maxWidth = maxOutputWidth
+        let maxHeight = maxOutputHeight
+        let hevc = useHEVC
+        lock.unlock()
+
+        var outputWidth = sourceWidth
+        var outputHeight = sourceHeight
+        if maxWidth > 0 && maxHeight > 0 {
+            // Interpret the receiver bounds in the phone's current orientation, preserving aspect ratio.
+            let boundWidth = sourceWidth >= sourceHeight ? maxWidth : maxHeight
+            let boundHeight = sourceWidth >= sourceHeight ? maxHeight : maxWidth
+            let scale = min(1.0, min(Double(boundWidth) / Double(sourceWidth), Double(boundHeight) / Double(sourceHeight)))
+            outputWidth = max(2, (Int(Double(sourceWidth) * scale) / 2) * 2)
+            outputHeight = max(2, (Int(Double(sourceHeight) * scale) / 2) * 2)
+        }
+
+        if outputWidth != sourceWidth || outputHeight != sourceHeight {
+            var transfer: VTPixelTransferSession?
+            guard VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &transfer) == noErr,
+                  let transfer else { return }
+            _ = VTSessionSetProperty(transfer, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Letterbox)
+
+            let poolAttributes: [CFString: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey: 3
+            ]
+            let bufferAttributes: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: pixelFormat,
+                kCVPixelBufferWidthKey: outputWidth,
+                kCVPixelBufferHeightKey: outputHeight,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
+            ]
+            var pool: CVPixelBufferPool?
+            guard CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttributes as CFDictionary,
+                                          bufferAttributes as CFDictionary, &pool) == kCVReturnSuccess,
+                  let pool else {
+                VTPixelTransferSessionInvalidate(transfer)
+                return
+            }
+            pixelTransferSession = transfer
+            outputBufferPool = pool
+        }
+
         var s: VTCompressionSession?
-        let codec = useHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
-        guard VTCompressionSessionCreate(allocator: nil, width: Int32(w), height: Int32(h), codecType: codec,
+        let codec = hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
+        guard VTCompressionSessionCreate(allocator: nil, width: Int32(outputWidth), height: Int32(outputHeight), codecType: codec,
                                          encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil,
-                                         outputCallback: nil, refcon: nil, compressionSessionOut: &s) == noErr, let sess = s else { return }
+                                         outputCallback: nil, refcon: nil, compressionSessionOut: &s) == noErr, let sess = s else {
+            if let transfer = pixelTransferSession { VTPixelTransferSessionInvalidate(transfer) }
+            pixelTransferSession = nil
+            outputBufferPool = nil
+            return
+        }
         func set(_ k: CFString, _ v: CFTypeRef) { VTSessionSetProperty(sess, key: k, value: v) }
         lock.lock()
         let bitrate = targetBitrate
         let fps = targetFPS
-        let hevc = useHEVC
         lock.unlock()
         set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)
@@ -196,9 +269,12 @@ class SampleHandler: RPBroadcastSampleHandler {
         set(kVTCompressionPropertyKey_AverageBitRate, bitrate as CFNumber)
         set(kVTCompressionPropertyKey_DataRateLimits, [bitrate * 2 / 8, 1] as CFArray)
         set(kVTCompressionPropertyKey_ExpectedFrameRate, fps as CFNumber)
-        set(kVTCompressionPropertyKey_MaxKeyFrameInterval, 120 as CFNumber)
+        set(kVTCompressionPropertyKey_MaxKeyFrameInterval, max(1, fps * 2) as CFNumber)
         VTCompressionSessionPrepareToEncodeFrames(sess)
-        session = sess; encW = w; encH = h; configSent = false
+        session = sess
+        inputW = sourceWidth; inputH = sourceHeight
+        encW = outputWidth; encH = outputHeight
+        configSent = false
         lock.lock(); forceKey = true; lock.unlock()
     }
 
