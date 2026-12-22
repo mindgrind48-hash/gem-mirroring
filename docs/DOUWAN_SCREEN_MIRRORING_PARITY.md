@@ -79,8 +79,7 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 ### Stage 5 — iPhone control and audio
 - ReplayKit app audio and Windows WASAPI playback are implemented in source; Windows compile passed.
 - The integrated iOS audio sender is awaiting its current CI build; physical audio and A/V sync tests remain.
-- Validate Bluetooth HID input on supported Windows hardware and iOS versions.
-- Implement a clear setup/compatibility screen and input-method switching guidance. Do not claim full remote touch control where iOS does not expose a public API.
+- Windows capability detection uses `BluetoothAdapter.IsPeripheralRoleSupported` and the receiver Help menu reports compatibility. Implement the HID-over-GATT keyboard/mouse service, pairing flow, iOS pointer/keyboard setup guide, and physical test. Do not claim full remote touch control where iOS does not expose a public API.
 
 ### Stage 6 — Platform expansion
 - Android sender (including Android-specific no-USB-debug workflow and wired gaming controls).
