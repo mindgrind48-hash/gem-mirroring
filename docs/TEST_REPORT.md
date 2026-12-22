@@ -19,41 +19,42 @@
 | ReplayKit Broadcast Upload Extension | PASS — ported and compiled | `ios/BroadcastUploadExtension/SampleHandler.swift` |
 | VideoToolbox H.264/HEVC baseline path | PASS — compiled | baseline iOS build run below |
 | Shared Swift framing implementation | PASS — compiled | `ios/Shared/Protocol.swift` |
-| iOS device-target build and unsigned IPA packaging | PASS | https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51094074779 |
-| IPA app + extension bundle validation | PASS | App ID `com.filmybro.screenshare`; extension ID `com.filmybro.screenshare.broadcast` |
-| C++ protocol library and tests | PASS | https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51094210500 |
-| Windows FFmpeg/D3D11 receiver build and ZIP packaging | PASS | https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51094210500 |
+| iOS device-target baseline build and unsigned IPA | PASS | https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51094074779 |
 
-## Feature parity branch — latest verified Windows build
+## Latest parity-branch Windows verification
 
 - Branch: `feature/screen-mirroring-parity`
-- Commit: `38cb0a274deea0e4af17401b2a375b1e86c4da81`
-- Windows CI: PASS — https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51106711598
-- Verified steps: FFmpeg download, libusbmuxd/iproxy installation and packaging, 27 protocol checks (0 failures), Windows H.264/HEVC receiver compilation, full runtime ZIP packaging, 5-second startup smoke test, and two concurrent synthetic phone clients with a third-session rejection.
-- Windows package artifact: `GemMirroring-ReplayKit-Windows-x64` (artifact ID `17568621023`).
+- Latest Windows run: PASS — https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51109874011
+- Windows source commit: `d21ec86bb20eda13a06a1168029b708920b1209b`
+- Verified steps: FFmpeg download, libusbmuxd/iproxy installation, protocol checks (27 checks / 0 failures), Windows H.264/HEVC receiver compilation, full runtime ZIP packaging, 5-second startup smoke test, and two concurrent synthetic phone clients with third-session rejection.
+- The receiver includes the BLE HID GATT keyboard/mouse service; the HID implementation compiled in this run. It requires a PC adapter supporting BLE peripheral role and encrypted operating-system Bluetooth pairing.
+- Windows package artifact: `GemMirroring-ReplayKit-Windows-x64`, artifact ID `17568218115` (downloaded as `GemMirroring-Windows-Parity-Bluetooth-HID.zip`).
 - The two-session check is a synthetic TCP integration test, not a test with two physical phones.
-- USB packaging and iproxy startup are CI-verified; a real USB cable/iPhone session is not.
+- USB helper packaging and process startup are CI-verified; an actual iPhone cable session is not.
 
 ## Advanced iOS sender build status
 
-- The latest integrated iOS sender source includes the USB listener / Wi-Fi fallback, ReplayKit app-audio PCM forwarding, and negotiated resolution/FPS/bitrate settings.
-- The current build run is still queued and has not executed compiler steps: https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51102004697
-- Earlier initial resolution-scaling code compiled successfully at: https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51099072169
-- The previous baseline ReplayKit IPA build passed at: https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51094074779
-- Therefore, the baseline IPA is not proof that the newer USB/audio integrated iOS source compiles. A new IPA must be produced from the latest feature branch after the queued iOS run passes.
+- Current integrated iOS sender source includes the USB listener / Wi-Fi fallback, ReplayKit app-audio PCM forwarding and negotiated resolution/FPS/bitrate settings.
+- Current workflow runner: `macos-26-intel` (same runner family that successfully built the reference app).
+- Latest iOS build run: QUEUED; no runner/compile steps yet — https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51110697925
+- Therefore the baseline IPA is not proof that the newer USB/audio/quality integrated iOS source compiles. A new IPA must be produced from the latest feature branch after this queued run passes.
+- Earlier initial resolution scaling compiled at https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51099072169.
+- Baseline unsigned IPA build passed at https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51094074779.
 
 ## Physical-device verification still required
 
 | Feature | Current verification |
 |---|---|
 | Wi-Fi mirroring on owner's iPhone 17 Pro Max / iOS 27.3 | Owner reports source reference works; new parity build must be re-tested |
-| USB cable mirroring and trust / Apple Mobile Device Service | Not yet physically tested |
+| USB cable mirroring and Apple Mobile Device Service trust | Not yet physically tested |
 | USB ↔ Wi-Fi fallback / reconnect | Not yet physically tested |
-| App audio playback and A/V sync | Not yet physically tested |
+| App-audio playback and A/V sync | Not yet physically tested |
 | MP4 recording playback from real frames | Not yet physically tested |
 | Two physical iPhones at once | Not yet physically tested |
-| Measured native resolution / delivered FPS / latency | Not yet benchmarked on the target hardware |
+| BLE HID pairing and mouse/keyboard control | Windows service compiled; physical iPhone pairing/input not yet tested |
+| Measured native resolution / delivered FPS / latency | Not yet benchmarked on target hardware |
 | OBS Virtual Camera from receiver Window Capture | Documented workaround; local OBS test still required |
-| Bluetooth HID control of iPhone | Not implemented |
+| Native Gem Mirroring Media Foundation virtual camera | Not implemented |
+| DouWan dedicated Bluetooth Audio route | Not implemented; ReplayKit app audio over TCP/WASAPI is a separate route |
 
-The latest Windows CI pass does not replace the pending advanced iOS build or real-device tests. Keep these distinctions visible in releases and documentation.
+The latest Windows CI pass does not replace the pending advanced iOS build or physical-device tests. Keep these distinctions visible in releases and documentation.
