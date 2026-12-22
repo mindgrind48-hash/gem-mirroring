@@ -9,6 +9,7 @@ on:
     paths:
       - "protocol/**"
       - ".github/workflows/ci-protocol.yml"
+  workflow_dispatch:
 
 jobs:
   validate-schemas:
@@ -40,3 +41,17 @@ jobs:
               Draft202012Validator.check_schema(schema)
               print(f"OK: {path}")
           EOF
+
+  build-native-protocol:
+    name: Build and test native protocol (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Configure protocol project
+        run: cmake -S protocol -B pbuild
+      - name: Build protocol library and tests
+        run: cmake --build pbuild --config Release --parallel
+      - name: Run protocol tests
+        run: ./pbuild/Release/test_protocol.exe
