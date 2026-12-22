@@ -11,6 +11,10 @@
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
 #include <windns.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <ks.h>
+#include <ksmedia.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -31,6 +35,7 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
+#include <libswresample/swresample.h>
 }
 #include "ss/protocol.h"
 
@@ -50,6 +55,13 @@ struct Nv12 { int w = 0, h = 0; std::vector<uint8_t> y, uv; };
 
 static std::atomic<bool> gQuit{false};
 static std::mutex gSessionM;
+static std::mutex gAudioM;
+static std::deque<std::vector<uint8_t>> gAudioQueue;
+static std::atomic<int> gAudioSampleRate{48000};
+static std::atomic<int> gAudioChannels{2};
+static std::atomic<bool> gAudioConfigured{false};
+static std::atomic<bool> gAudioMuted{false};
+static std::atomic<uint64_t> gAudioDropped{0};
 static HANDLE gIproxyProcess = nullptr;
 static bool gUsbBridgeAvailable = false;
 static std::mutex gQm; static std::condition_variable gQcv; static std::deque<Item> gQ;
@@ -280,6 +292,192 @@ struct Decoder {
     return got;
   }
 };
+
+
+static enum AVSampleFormat getWasapiSampleFormat(const WAVEFORMATEX* format) {
+  if (!format) return AV_SAMPLE_FMT_NONE;
+  if (format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT && format->wBitsPerSample == 32) return AV_SAMPLE_FMT_FLT;
+  if (format->wFormatTag == WAVE_FORMAT_PCM && format->wBitsPerSample == 16) return AV_SAMPLE_FMT_S16;
+  if (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
+    const auto* extensible = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(format);
+    if (IsEqualGUID(extensible->SubFormat, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) && format->wBitsPerSample == 32) return AV_SAMPLE_FMT_FLT;
+    if (IsEqualGUID(extensible->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) && format->wBitsPerSample == 16) return AV_SAMPLE_FMT_S16;
+  }
+  return AV_SAMPLE_FMT_NONE;
+}
+
+static void audioThread() {
+  HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  if (FAILED(comResult) && comResult != RPC_E_CHANGED_MODE) {
+    setStatus("Audio output could not initialize COM.");
+    return;
+  }
+
+  ComPtr<IMMDeviceEnumerator> enumerator;
+  HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator));
+  if (FAILED(hr)) {
+    setStatus("Audio output device enumeration failed.");
+    if (SUCCEEDED(comResult)) CoUninitialize();
+    return;
+  }
+
+  ComPtr<IMMDevice> device;
+  hr = enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device);
+  if (FAILED(hr)) {
+    setStatus("No default Windows audio output device is available.");
+    if (SUCCEEDED(comResult)) CoUninitialize();
+    return;
+  }
+
+  ComPtr<IAudioClient> client;
+  hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(client.GetAddressOf()));
+  if (FAILED(hr)) {
+    setStatus("Could not open the Windows audio output device.");
+    if (SUCCEEDED(comResult)) CoUninitialize();
+    return;
+  }
+
+  WAVEFORMATEX* mixFormat = nullptr;
+  hr = client->GetMixFormat(&mixFormat);
+  if (FAILED(hr) || !mixFormat) {
+    setStatus("Could not read the Windows audio mix format.");
+    if (SUCCEEDED(comResult)) CoUninitialize();
+    return;
+  }
+
+  const AVSampleFormat outputFormat = getWasapiSampleFormat(mixFormat);
+  if (outputFormat == AV_SAMPLE_FMT_NONE || mixFormat->nChannels == 0 || mixFormat->nChannels > 8 ||
+      mixFormat->nSamplesPerSec < 8000 || mixFormat->nSamplesPerSec > 192000) {
+    CoTaskMemFree(mixFormat);
+    setStatus("Windows audio format is unsupported; phone audio is disabled.");
+    if (SUCCEEDED(comResult)) CoUninitialize();
+    return;
+  }
+
+  hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_NOPERSIST,
+                          10000000, 0, mixFormat, nullptr);
+  if (FAILED(hr)) {
+    CoTaskMemFree(mixFormat);
+    setStatus("Could not start shared-mode Windows audio output.");
+    if (SUCCEEDED(comResult)) CoUninitialize();
+    return;
+  }
+
+  UINT32 bufferFrames = 0;
+  hr = client->GetBufferSize(&bufferFrames);
+  ComPtr<IAudioRenderClient> renderer;
+  if (SUCCEEDED(hr)) hr = client->GetService(IID_PPV_ARGS(&renderer));
+  if (FAILED(hr) || bufferFrames == 0 || !renderer) {
+    CoTaskMemFree(mixFormat);
+    setStatus("Could not initialize the Windows audio render buffer.");
+    if (SUCCEEDED(comResult)) CoUninitialize();
+    return;
+  }
+
+  hr = client->Start();
+  if (FAILED(hr)) {
+    CoTaskMemFree(mixFormat);
+    setStatus("Windows audio output could not start.");
+    if (SUCCEEDED(comResult)) CoUninitialize();
+    return;
+  }
+
+  const int outputRate = int(mixFormat->nSamplesPerSec);
+  const int outputChannels = int(mixFormat->nChannels);
+  const int outputBlockAlign = int(mixFormat->nBlockAlign);
+  const int64_t outputLayout = av_get_default_channel_layout(outputChannels);
+  SwrContext* resampler = nullptr;
+  int currentInputRate = 0;
+  int currentInputChannels = 0;
+  std::vector<uint8_t> pendingOutput;
+  size_t pendingOffset = 0;
+
+  while (!gQuit) {
+    UINT32 padding = 0;
+    if (FAILED(client->GetCurrentPadding(&padding))) {
+      Sleep(10);
+      continue;
+    }
+    const UINT32 available = bufferFrames > padding ? bufferFrames - padding : 0;
+    if (available == 0) {
+      Sleep(4);
+      continue;
+    }
+
+    BYTE* destination = nullptr;
+    hr = renderer->GetBuffer(available, &destination);
+    if (FAILED(hr) || !destination) {
+      Sleep(4);
+      continue;
+    }
+    const size_t availableBytes = size_t(available) * size_t(outputBlockAlign);
+    memset(destination, 0, availableBytes);
+    size_t writtenBytes = 0;
+
+    while (!gAudioMuted.load() && writtenBytes < availableBytes) {
+      if (pendingOffset >= pendingOutput.size()) {
+        pendingOutput.clear();
+        pendingOffset = 0;
+
+        std::vector<uint8_t> pcm;
+        int inputRate = 0, inputChannels = 0;
+        {
+          std::lock_guard<std::mutex> guard(gAudioM);
+          if (!gAudioQueue.empty()) {
+            pcm = std::move(gAudioQueue.front());
+            gAudioQueue.pop_front();
+          }
+          inputRate = gAudioSampleRate.load();
+          inputChannels = gAudioChannels.load();
+        }
+        if (pcm.empty() || inputRate <= 0 || inputChannels <= 0) break;
+
+        if (!resampler || currentInputRate != inputRate || currentInputChannels != inputChannels) {
+          if (resampler) swr_free(&resampler);
+          const int64_t inputLayout = av_get_default_channel_layout(inputChannels);
+          resampler = swr_alloc_set_opts(nullptr, outputLayout, outputFormat, outputRate,
+                                         inputLayout, AV_SAMPLE_FMT_S16, inputRate, 0, nullptr);
+          if (!resampler || swr_init(resampler) < 0) {
+            if (resampler) swr_free(&resampler);
+            currentInputRate = 0;
+            currentInputChannels = 0;
+            break;
+          }
+          currentInputRate = inputRate;
+          currentInputChannels = inputChannels;
+        }
+
+        const int inputFrames = int(pcm.size() / size_t(inputChannels * 2));
+        const int maxOutputFrames = int(av_rescale_rnd(swr_get_delay(resampler, inputRate) + inputFrames,
+                                                       outputRate, inputRate, AV_ROUND_UP));
+        if (maxOutputFrames <= 0) break;
+        pendingOutput.resize(size_t(maxOutputFrames) * size_t(outputBlockAlign));
+        uint8_t* outputPlanes[1] = { pendingOutput.data() };
+        const uint8_t* inputPlanes[1] = { pcm.data() };
+        const int converted = swr_convert(resampler, outputPlanes, maxOutputFrames, inputPlanes, inputFrames);
+        if (converted <= 0) {
+          pendingOutput.clear();
+          break;
+        }
+        pendingOutput.resize(size_t(converted) * size_t(outputBlockAlign));
+      }
+
+      const size_t bytesToCopy = std::min(availableBytes - writtenBytes, pendingOutput.size() - pendingOffset);
+      if (bytesToCopy == 0) break;
+      memcpy(destination + writtenBytes, pendingOutput.data() + pendingOffset, bytesToCopy);
+      writtenBytes += bytesToCopy;
+      pendingOffset += bytesToCopy;
+    }
+
+    renderer->ReleaseBuffer(available, writtenBytes == 0 ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
+    if (writtenBytes == 0) Sleep(3);
+  }
+
+  client->Stop();
+  if (resampler) swr_free(&resampler);
+  CoTaskMemFree(mixFormat);
+  if (SUCCEEDED(comResult)) CoUninitialize();
+}
 
 static void decoderThread() {
   Decoder dec; Nv12 out; bool open = false;
