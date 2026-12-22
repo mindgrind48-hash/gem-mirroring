@@ -1,31 +1,225 @@
-import Foundation
 import ReplayKit
-import GemMirroringProtocol
+import VideoToolbox
+import Network
+import CoreMedia
+import UIKit
 
-/// Minimal Milestone 1 Broadcast Upload Extension entry point.
-/// Note: Apple deprecated RPBroadcastSampleHandler in iOS 27.0 in favor of ScreenCaptureKit.
-/// This target is maintained for Control Center broadcast triggers and compatibility fallback.
-/// Actual VideoToolbox encoding and GEMM v1 transport are scheduled for Milestones 3 and 4.
-final class SampleHandler: RPBroadcastSampleHandler {
+/// Broadcast Upload Extension: receives raw screen frames from ReplayKit, encodes them with VideoToolbox
+/// (hardware H.264/HEVC) and sends them to the PC over TCP using the screen-share protocol.
+/// Memory budget is ~50 MB, so nothing is buffered beyond the frame being encoded.
+class SampleHandler: RPBroadcastSampleHandler {
+    private let q = DispatchQueue(label: "ss.net")
+    private var browser: NWBrowser?
+    private var conn: NWConnection?
+    private var acked = false
+    private var useHEVC = false
+    private var seqs = [UInt8: UInt32]()
+    private let parser = FrameParser()
 
+    private let lock = NSLock()
+    private var pending = 0            // frames handed to the socket but not yet flushed
+    private var forceKey = true
+    private var session: VTCompressionSession?
+    private var encW = 0, encH = 0
+    private var rotation: UInt8 = 0
+    private var sentRotation: UInt8 = 255
+    private var paramSets = Data()
+    private var configSent = false
+
+    // MARK: lifecycle
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
-        let error = NSError(
-            domain: "com.gemmirroring.broadcast",
-            code: 1001,
-            userInfo: [
-                NSLocalizedDescriptionKey: "Gem Mirroring Milestone 1 foundation build: broadcast capture pipeline is scheduled for Milestone 3."
-            ]
-        )
-        finishBroadcastWithError(error)
+        let b = NWBrowser(for: .bonjour(type: "_screenshare._tcp", domain: nil), using: .tcp)
+        browser = b
+        b.browseResultsChangedHandler = { [weak self] results, _ in
+            guard let self = self, self.conn == nil, let r = results.first else { return }
+            self.connect(to: r.endpoint)
+        }
+        b.start(queue: q)
+        q.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self = self, self.conn == nil else { return }
+            self.finishBroadcastWithError(NSError(domain: "ScreenShare", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                "No PC found. Start ScreenShare Receiver on the PC (same Wi-Fi/network) and allow it through the firewall."]))
+        }
     }
 
-    override func broadcastPaused() {}
+    override func broadcastFinished() {
+        send(.bye, payload: { var w = ByteWriter(); w.u16(0); return w.data }())
+        q.sync {}
+        conn?.cancel(); browser?.cancel()
+        if let s = session { VTCompressionSessionInvalidate(s) }
+    }
 
-    override func broadcastResumed() {}
+    // MARK: network
+    private func connect(to ep: NWEndpoint) {
+        browser?.cancel()
+        let tcp = NWProtocolTCP.Options(); tcp.noDelay = true
+        let c = NWConnection(to: ep, using: NWParameters(tls: nil, tcp: tcp))
+        conn = c
+        c.stateUpdateHandler = { [weak self] st in
+            guard let self = self else { return }
+            switch st {
+            case .ready: self.sendHello(); self.receiveLoop()
+            case .failed, .cancelled:
+                if self.conn === c { self.finishBroadcastWithError(NSError(domain: "ScreenShare", code: 2, userInfo: [NSLocalizedDescriptionKey: "Connection to PC lost"])) }
+            default: break
+            }
+        }
+        c.start(queue: q)
+    }
 
-    override func broadcastFinished() {}
+    private func sendHello() {
+        var w = ByteWriter()
+        w.u8(0); w.u16(1); w.u16(1); w.u8(3)
+        w.u16(0); w.u16(0); w.u8(60)
+        let name = Array(UIDevice.current.name.utf8.prefix(255))
+        w.u8(UInt8(name.count)); w.bytes(Data(name))
+        send(.hello, payload: w.data)
+    }
 
+    private func send(_ t: MsgType, payload: Data, counted: Bool = false) {
+        q.async { [weak self] in
+            guard let self = self, let c = self.conn else { return }
+            let s = self.seqs[t.rawValue] ?? 0; self.seqs[t.rawValue] = s &+ 1
+            let d = encodeFrame(type: t, seq: s, payload: payload)
+            c.send(content: d, completion: .contentProcessed { [weak self] _ in
+                if counted, let self = self { self.lock.lock(); self.pending -= 1; self.lock.unlock() }
+            })
+        }
+    }
+
+    private func receiveLoop() {
+        conn?.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, err in
+            guard let self = self else { return }
+            if let d = data, !d.isEmpty {
+                self.parser.feed(d)
+                while let m = self.parser.next() { self.handle(type: m.type, payload: m.payload) }
+                if self.parser.failed { self.conn?.cancel(); return }
+            }
+            if done || err != nil { return }
+            self.receiveLoop()
+        }
+    }
+
+    private func handle(type: UInt8, payload: Data) {
+        switch type {
+        case MsgType.helloAck.rawValue:
+            var r = ByteReader(payload); _ = r.u8(); let codec = r.u8()
+            useHEVC = (codec == 2); acked = true
+        case MsgType.ping.rawValue:
+            var r = ByteReader(payload); let t1 = r.u64(); let t2 = nowNs()
+            var w = ByteWriter(); w.u64(t1); w.u64(t2); w.u64(nowNs())
+            send(.pong, payload: w.data)
+        case MsgType.requestKeyframe.rawValue:
+            lock.lock(); forceKey = true; lock.unlock()
+        case MsgType.bye.rawValue:
+            finishBroadcastWithError(NSError(domain: "ScreenShare", code: 3, userInfo: [NSLocalizedDescriptionKey: "PC closed the connection"]))
+        default: break
+        }
+    }
+
+    // MARK: capture + encode
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
-        // Intentionally empty in Milestone 1.
+        guard sampleBufferType == .video, acked, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        lock.lock(); let backlog = pending; var key = forceKey; lock.unlock()
+        if backlog >= 3 && !key { return }  // PC/network is behind: drop the frame instead of buffering it
+
+        if let n = CMGetAttachment(sampleBuffer, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil) as? NSNumber {
+            switch CGImagePropertyOrientation(rawValue: n.uint32Value) ?? .up {
+            case .right: rotation = 1
+            case .down: rotation = 2
+            case .left: rotation = 3
+            default: rotation = 0
+            }
+        }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+        if session == nil || w != encW || h != encH { makeSession(w, h) }
+        guard let s = session else { return }
+        if rotation != sentRotation { configSent = false }   // re-announce config when orientation changes
+        var props: CFDictionary? = nil
+        if key { props = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary }
+        if key { lock.lock(); forceKey = false; lock.unlock() }
+        key = false
+        lock.lock(); pending += 1; lock.unlock()
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let capNs = nowNs()
+        let st = VTCompressionSessionEncodeFrame(s, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid,
+                                                 frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, sb in
+            guard let self = self else { return }
+            guard status == noErr, let sb = sb else { self.lock.lock(); self.pending -= 1; self.lock.unlock(); return }
+            self.emit(sb, captureNs: capNs)
+        }
+        if st != noErr { lock.lock(); pending -= 1; lock.unlock() }
+    }
+
+    private func makeSession(_ w: Int, _ h: Int) {
+        if let old = session { VTCompressionSessionInvalidate(old); session = nil }
+        var s: VTCompressionSession?
+        let codec = useHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
+        guard VTCompressionSessionCreate(allocator: nil, width: Int32(w), height: Int32(h), codecType: codec,
+                                         encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil,
+                                         outputCallback: nil, refcon: nil, compressionSessionOut: &s) == noErr, let sess = s else { return }
+        func set(_ k: CFString, _ v: CFTypeRef) { VTSessionSetProperty(sess, key: k, value: v) }
+        let bitrate = 20_000_000
+        set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
+        set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)
+        set(kVTCompressionPropertyKey_ProfileLevel, useHEVC ? kVTProfileLevel_HEVC_Main_AutoLevel : kVTProfileLevel_H264_High_AutoLevel)
+        set(kVTCompressionPropertyKey_AverageBitRate, bitrate as CFNumber)
+        set(kVTCompressionPropertyKey_DataRateLimits, [bitrate * 2 / 8, 1] as CFArray)
+        set(kVTCompressionPropertyKey_ExpectedFrameRate, 60 as CFNumber)
+        set(kVTCompressionPropertyKey_MaxKeyFrameInterval, 120 as CFNumber)
+        VTCompressionSessionPrepareToEncodeFrames(sess)
+        session = sess; encW = w; encH = h; configSent = false
+        lock.lock(); forceKey = true; lock.unlock()
+    }
+
+    private func emit(_ sb: CMSampleBuffer, captureNs: UInt64) {
+        defer { lock.lock(); pending -= 1; lock.unlock() }
+        guard let fd = CMSampleBufferGetFormatDescription(sb), let bb = CMSampleBufferGetDataBuffer(sb) else { return }
+        var isKey = true
+        if let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[CFString: Any]], let a = arr.first {
+            isKey = !((a[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false)
+        }
+        // parameter sets -> Annex B
+        var ps = Data(); var nalLen: Int32 = 4; var count = 0
+        func getPS(_ i: Int) -> Data? {
+            var p: UnsafePointer<UInt8>?; var sz = 0; var cnt = 0; var nl: Int32 = 0
+            let r = useHEVC ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fd, parameterSetIndex: i, parameterSetPointerOut: &p, parameterSetSizeOut: &sz, parameterSetCountOut: &cnt, nalUnitHeaderLengthOut: &nl)
+                            : CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, parameterSetIndex: i, parameterSetPointerOut: &p, parameterSetSizeOut: &sz, parameterSetCountOut: &cnt, nalUnitHeaderLengthOut: &nl)
+            guard r == noErr, let pp = p else { return nil }
+            count = cnt; nalLen = nl
+            return Data(bytes: pp, count: sz)
+        }
+        let startCode = Data([0, 0, 0, 1])
+        if getPS(0) != nil {
+            for i in 0..<count { if let d = getPS(i) { ps.append(startCode); ps.append(d) } }
+        }
+        if isKey && !ps.isEmpty { paramSets = ps }
+        if !configSent {
+            guard isKey, !paramSets.isEmpty else { lock.lock(); forceKey = true; lock.unlock(); return }  // need a keyframe to announce
+            var w = ByteWriter()
+            w.u8(useHEVC ? 2 : 1); w.u16(UInt16(encW)); w.u16(UInt16(encH)); w.u8(60); w.u8(rotation)
+            w.u16(UInt16(paramSets.count)); w.bytes(paramSets)
+            send(.videoConfig, payload: w.data)
+            configSent = true; sentRotation = rotation
+        }
+        var total = 0; var ptr: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(bb, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &total, dataPointerOut: &ptr) == noErr, let base = ptr else { return }
+        var au = Data(useHEVC ? [0, 0, 0, 1, 0x46, 0x01, 0x50] : [0, 0, 0, 1, 0x09, 0xF0])  // access unit delimiter
+        if isKey { au.append(paramSets) }
+        var off = 0
+        let nl = Int(nalLen)
+        while off + nl <= total {
+            var len = 0
+            for i in 0..<nl { len = (len << 8) | Int(UInt8(bitPattern: base[off + i])) }
+            off += nl
+            guard len > 0, off + len <= total else { break }
+            au.append(startCode)
+            au.append(Data(bytes: base + off, count: len))
+            off += len
+        }
+        var w = ByteWriter()
+        w.u64(captureNs); w.u64(nowNs()); w.u8(isKey ? 1 : 0); w.bytes(au)
+        lock.lock(); pending += 1; lock.unlock()
+        send(.videoFrame, payload: w.data, counted: true)
     }
 }

@@ -1,0 +1,470 @@
+// ScreenShare Receiver (Windows 11). Listens for the iPhone sender, decodes H.264/HEVC (D3D11VA hardware
+// decode with software fallback via FFmpeg) and renders with Direct3D 11.
+// Keys: F11/Enter fullscreen | M scale mode (fit/stretch/crop/original) | R rotate 90 | wheel zoom | 0 reset
+//       T always-on-top | F9 record stream-copy (raw .h264/.hevc to Videos\ScreenShare) | Esc leave fullscreen
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <dxgi1_2.h>
+#include <windns.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <deque>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/imgutils.h>
+#include <libswscale/swscale.h>
+}
+#include "ss/protocol.h"
+
+using Microsoft::WRL::ComPtr;
+
+static constexpr uint16_t kPort = 5005;
+
+static uint64_t nowNs() {
+  static LARGE_INTEGER f = [] { LARGE_INTEGER x; QueryPerformanceFrequency(&x); return x; }();
+  LARGE_INTEGER c; QueryPerformanceCounter(&c);
+  return uint64_t(double(c.QuadPart) * 1e9 / double(f.QuadPart));
+}
+
+// ---------------- shared state ----------------
+struct Item { bool isConfig = false; ss::VideoConfig cfg; std::vector<uint8_t> data; uint64_t sendNs = 0, recvNs = 0; bool key = false; };
+struct Nv12 { int w = 0, h = 0; std::vector<uint8_t> y, uv; };
+
+static std::atomic<bool> gQuit{false};
+static std::mutex gQm; static std::condition_variable gQcv; static std::deque<Item> gQ;
+static std::atomic<bool> gNeedKey{true}, gRequestKey{false};
+static std::mutex gFm; static Nv12 gPending; static bool gHavePending = false;
+static HWND gWnd = nullptr;
+
+static std::atomic<uint64_t> sFrames{0}, sBytes{0}, sDropped{0}, sDecodeNsSum{0}, sDecodeCount{0};
+static std::atomic<int> sW{0}, sH{0}, sCodec{0}, sStreamRot{0}, sHw{0}, sConnected{0}, sFps{0};
+static std::atomic<double> sOneWayMs{-1}, sRttMs{-1};
+static std::atomic<bool> gRecord{false};
+static std::string gStatus = "starting";
+static std::mutex gStatusM;
+static void setStatus(const std::string& s) { std::lock_guard<std::mutex> g(gStatusM); gStatus = s; }
+
+// ---------------- decoder ----------------
+static enum AVPixelFormat getHwFormat(AVCodecContext*, const enum AVPixelFormat* f) {
+  for (; *f != AV_PIX_FMT_NONE; f++) if (*f == AV_PIX_FMT_D3D11) return *f;
+  return AV_PIX_FMT_NONE;  // forces error -> software fallback
+}
+
+struct Decoder {
+  AVCodecContext* ctx = nullptr; AVBufferRef* hw = nullptr; SwsContext* sws = nullptr;
+  AVFrame *fr = nullptr, *swf = nullptr; AVPacket* pkt = nullptr;
+  bool hwOn = false; int errs = 0; ss::Codec codec = ss::Codec::H264;
+
+  void close() {
+    if (ctx) avcodec_free_context(&ctx);
+    if (hw) av_buffer_unref(&hw);
+    if (sws) { sws_freeContext(sws); sws = nullptr; }
+    if (fr) av_frame_free(&fr);
+    if (swf) av_frame_free(&swf);
+    if (pkt) av_packet_free(&pkt);
+    hwOn = false;
+  }
+  bool open(ss::Codec c, bool tryHw) {
+    close(); codec = c;
+    const AVCodec* dec = avcodec_find_decoder(c == ss::Codec::H264 ? AV_CODEC_ID_H264 : AV_CODEC_ID_HEVC);
+    if (!dec) return false;
+    ctx = avcodec_alloc_context3(dec);
+    ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+    ctx->flags2 |= AV_CODEC_FLAG2_FAST;
+    if (tryHw && av_hwdevice_ctx_create(&hw, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0) == 0) {
+      ctx->hw_device_ctx = av_buffer_ref(hw);
+      ctx->get_format = getHwFormat;
+      ctx->thread_count = 1;
+      hwOn = true;
+    } else {
+      ctx->thread_count = 2;  // low-latency software decode
+      ctx->thread_type = FF_THREAD_SLICE;
+    }
+    if (avcodec_open2(ctx, dec, nullptr) < 0) { if (hwOn) { return open(c, false); } return false; }
+    fr = av_frame_alloc(); swf = av_frame_alloc(); pkt = av_packet_alloc();
+    errs = 0; sHw = hwOn ? 1 : 0;
+    return true;
+  }
+  // returns true if a frame was produced into out
+  bool decode(const Item& it, Nv12& out) {
+    if (av_new_packet(pkt, int(it.data.size())) < 0) return false;
+    memcpy(pkt->data, it.data.data(), it.data.size());
+    int r = avcodec_send_packet(ctx, pkt);
+    av_packet_unref(pkt);
+    if (r < 0) { if (++errs > 20 && hwOn) { open(codec, false); gNeedKey = true; gRequestKey = true; } return false; }
+    bool got = false;
+    while (avcodec_receive_frame(ctx, fr) == 0) {
+      AVFrame* src = fr;
+      if (fr->format == AV_PIX_FMT_D3D11) {
+        av_frame_unref(swf);
+        if (av_hwframe_transfer_data(swf, fr, 0) < 0) { av_frame_unref(fr); if (++errs > 20) { open(codec, false); gNeedKey = true; gRequestKey = true; return false; } continue; }
+        src = swf;
+      }
+      errs = 0;
+      out.w = src->width; out.h = src->height;
+      out.y.resize(size_t(out.w) * out.h); out.uv.resize(size_t(out.w) * out.h / 2);
+      if (src->format == AV_PIX_FMT_NV12) {
+        for (int y = 0; y < out.h; y++) memcpy(&out.y[size_t(y) * out.w], src->data[0] + size_t(y) * src->linesize[0], out.w);
+        for (int y = 0; y < out.h / 2; y++) memcpy(&out.uv[size_t(y) * out.w], src->data[1] + size_t(y) * src->linesize[1], out.w);
+      } else {
+        sws = sws_getCachedContext(sws, src->width, src->height, AVPixelFormat(src->format), out.w, out.h, AV_PIX_FMT_NV12, SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+        uint8_t* dst[2] = {out.y.data(), out.uv.data()}; int ds[2] = {out.w, out.w};
+        sws_scale(sws, src->data, src->linesize, 0, src->height, dst, ds);
+      }
+      av_frame_unref(fr);
+      got = true;
+    }
+    return got;
+  }
+};
+
+static void decoderThread() {
+  Decoder dec; Nv12 out; bool open = false;
+  while (!gQuit) {
+    Item it;
+    {
+      std::unique_lock<std::mutex> l(gQm);
+      gQcv.wait_for(l, std::chrono::milliseconds(100), [] { return !gQ.empty() || gQuit; });
+      if (gQ.empty()) continue;
+      it = std::move(gQ.front()); gQ.pop_front();
+    }
+    if (it.isConfig) {
+      sW = it.cfg.width; sH = it.cfg.height; sCodec = int(it.cfg.codec); sStreamRot = it.cfg.rotation; sFps = it.cfg.fps;
+      if (!open || dec.codec != it.cfg.codec) { open = dec.open(it.cfg.codec, true); if (!open) setStatus("decoder open failed"); gNeedKey = true; }
+      continue;
+    }
+    if (!open) continue;
+    if (gNeedKey) { if (!it.key) { sDropped++; continue; } gNeedKey = false; }
+    uint64_t t0 = nowNs();
+    if (dec.decode(it, out)) {
+      sDecodeNsSum += nowNs() - t0; sDecodeCount++; sFrames++;
+      { std::lock_guard<std::mutex> g(gFm); std::swap(gPending, out); gHavePending = true; }
+      PostMessage(gWnd, WM_APP, 0, 0);
+    }
+  }
+  dec.close();
+}
+
+// ---------------- network ----------------
+static std::string localIps() {
+  char host[256]; gethostname(host, sizeof host);
+  addrinfo hints{}, *res = nullptr; hints.ai_family = AF_INET; hints.ai_socktype = SOCK_STREAM;
+  std::string s;
+  if (getaddrinfo(host, nullptr, &hints, &res) == 0) {
+    for (auto p = res; p; p = p->ai_next) { char b[64]; inet_ntop(AF_INET, &((sockaddr_in*)p->ai_addr)->sin_addr, b, sizeof b); if (!s.empty()) s += ", "; s += b; }
+    freeaddrinfo(res);
+  }
+  return s;
+}
+
+static VOID WINAPI dnsCb(DWORD, PVOID, PDNS_SERVICE_INSTANCE) {}
+static void advertiseBonjour() {
+  char host[256]; gethostname(host, sizeof host);
+  std::wstring wh(host, host + strlen(host));
+  std::wstring inst = L"ScreenShare-" + wh + L"._screenshare._tcp.local";
+  std::wstring hn = wh + L".local";
+  PDNS_SERVICE_INSTANCE si = DnsServiceConstructInstance(inst.c_str(), hn.c_str(), nullptr, nullptr, kPort, 0, 0, 0, nullptr, nullptr);
+  if (!si) return;
+  static DNS_SERVICE_REGISTER_REQUEST rq{}; static DNS_SERVICE_CANCEL cancel{};
+  rq.Version = DNS_QUERY_REQUEST_VERSION1; rq.InterfaceIndex = 0; rq.pServiceInstance = si;
+  rq.pRegisterCompletionCallback = dnsCb; rq.pQueryContext = nullptr; rq.hCredentials = nullptr; rq.unicastEnabled = FALSE;
+  DnsServiceRegister(&rq, &cancel);  // best effort; manual IP still works
+}
+
+static bool sendMsg(SOCKET s, ss::Type t, const std::vector<uint8_t>& p) {
+  static uint32_t seqs[256] = {};
+  auto b = ss::encodeFrame(t, seqs[uint8_t(t)]++, 0, p.data(), p.size());
+  size_t o = 0;
+  while (o < b.size()) { int w = send(s, (const char*)b.data() + o, int(b.size() - o), 0); if (w <= 0) return false; o += size_t(w); }
+  return true;
+}
+
+static void handleConnection(SOCKET s) {
+  ss::StreamParser parser; std::vector<uint8_t> buf(1 << 16);
+  bool haveCfg = false; ss::Codec codec = ss::Codec::H264;
+  int64_t bestRtt = INT64_MAX, offset = 0; uint64_t nextPing = 0; double ema = -1;
+  std::ofstream rec; bool recWaitKey = false;
+  sConnected = 1; sFrames = 0; sDropped = 0; sBytes = 0; sDecodeCount = 0; sDecodeNsSum = 0; sOneWayMs = -1;
+  uint64_t lastRx = nowNs();
+  setStatus("connected");
+  while (!gQuit) {
+    fd_set f; FD_ZERO(&f); FD_SET(s, &f); timeval tv{0, 20000};
+    int r = select(0, &f, nullptr, nullptr, &tv);
+    if (r < 0) break;
+    uint64_t t = nowNs();
+    if (r > 0) {
+      int n = recv(s, (char*)buf.data(), int(buf.size()), 0);
+      if (n <= 0) break;
+      parser.feed(buf.data(), size_t(n)); lastRx = t;
+    } else if (t - lastRx > 5000000000ull) { setStatus("connection timed out"); break; }
+    ss::Frame fr;
+    bool stop = false;
+    for (;;) {
+      auto st = parser.next(fr);
+      if (st == ss::StreamParser::Status::NeedMore) break;
+      if (st == ss::StreamParser::Status::Error) { setStatus(std::string("protocol error: ") + parser.error()); stop = true; break; }
+      uint64_t rt = nowNs();
+      switch (fr.type) {
+        case ss::Type::Hello: {
+          auto h = ss::decodeHello(fr.payload);
+          if (!h || h->role != 0 || !(h->codecMask & 3) || h->protoMin > 1 || h->protoMax < 1) { sendMsg(s, ss::Type::Bye, ss::encode(ss::Bye{1, "incompatible"})); stop = true; break; }
+          ss::HelloAck a; a.codec = (h->codecMask & 1) ? ss::Codec::H264 : ss::Codec::HEVC; a.width = h->maxW; a.height = h->maxH; a.fps = h->maxFps;
+          codec = a.codec; sendMsg(s, ss::Type::HelloAck, ss::encode(a));
+          setStatus("sender: " + h->name);
+          break;
+        }
+        case ss::Type::VideoConfig: {
+          auto c = ss::decodeVideoConfig(fr.payload);
+          if (!c) { stop = true; break; }
+          haveCfg = true; codec = c->codec;
+          Item it; it.isConfig = true; it.cfg = *c;
+          { std::lock_guard<std::mutex> g(gQm); gQ.push_back(std::move(it)); } gQcv.notify_one();
+          break;
+        }
+        case ss::Type::VideoFrame: {
+          auto v = ss::decodeVideoFrame(fr.payload);
+          if (!v || !haveCfg) { stop = true; break; }
+          sBytes += v->data.size();
+          double ow = double(int64_t(rt) + offset - int64_t(v->sendTimeNs)) / 1e6;
+          if (bestRtt != INT64_MAX) { ema = ema < 0 ? ow : ema * 0.9 + ow * 0.1; sOneWayMs = ema; }
+          bool wantRec = gRecord.load();
+          if (wantRec && !rec.is_open()) {
+            char* up = nullptr; size_t len = 0; _dupenv_s(&up, &len, "USERPROFILE");
+            std::string dir = std::string(up ? up : ".") + "\\Videos\\ScreenShare"; free(up);
+            CreateDirectoryA((std::string(dir.substr(0, dir.rfind('\\')))).c_str(), nullptr); CreateDirectoryA(dir.c_str(), nullptr);
+            SYSTEMTIME st; GetLocalTime(&st); char fn[64];
+            snprintf(fn, sizeof fn, "\\%04d%02d%02d-%02d%02d%02d.%s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, codec == ss::Codec::H264 ? "h264" : "hevc");
+            rec.open(dir + fn, std::ios::binary); recWaitKey = true;
+          }
+          if (!wantRec && rec.is_open()) rec.close();
+          if (rec.is_open()) { if (v->keyframe) recWaitKey = false; if (!recWaitKey) rec.write((const char*)v->data.data(), std::streamsize(v->data.size())); }
+          Item it; it.data = std::move(v->data); it.sendNs = v->sendTimeNs; it.recvNs = rt; it.key = v->keyframe;
+          {
+            std::lock_guard<std::mutex> g(gQm);
+            if (gQ.size() > 6) { sDropped += gQ.size(); gQ.clear(); gNeedKey = true; gRequestKey = true; }  // fell behind: resync on next keyframe
+            gQ.push_back(std::move(it));
+          }
+          gQcv.notify_one();
+          break;
+        }
+        case ss::Type::Pong: {
+          auto p = ss::decodePong(fr.payload);
+          if (!p) break;
+          int64_t rtt = int64_t(rt - p->t1) - int64_t(p->t3 - p->t2);
+          if (rtt >= 0 && rtt < bestRtt) { bestRtt = rtt; offset = ((int64_t(p->t2) - int64_t(p->t1)) + (int64_t(p->t3) - int64_t(rt))) / 2; sRttMs = double(rtt) / 1e6; }
+          break;
+        }
+        case ss::Type::Bye: stop = true; break;
+        default: break;
+      }
+      if (stop) break;
+    }
+    if (stop) break;
+    if (haveCfg && t >= nextPing) { sendMsg(s, ss::Type::Ping, ss::encode(ss::Ping{nowNs()})); nextPing = t + 500000000ull; if (bestRtt != INT64_MAX && (nextPing / 500000000ull) % 20 == 0) bestRtt = INT64_MAX; }
+    if (gRequestKey.exchange(false)) sendMsg(s, ss::Type::RequestKeyframe, {});
+  }
+  sConnected = 0; closesocket(s);
+}
+
+static void netThread() {
+  WSADATA d; WSAStartup(MAKEWORD(2, 2), &d);
+  SOCKET l = socket(AF_INET, SOCK_STREAM, 0);
+  int one = 1; setsockopt(l, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
+  sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons(kPort);
+  if (bind(l, (sockaddr*)&a, sizeof a) != 0 || listen(l, 1) != 0) { setStatus("cannot listen on port 5005 (in use?)"); return; }
+  advertiseBonjour();
+  while (!gQuit) {
+    setStatus("waiting for iPhone on " + localIps() + " port " + std::to_string(kPort));
+    fd_set f; FD_ZERO(&f); FD_SET(l, &f); timeval tv{0, 200000};
+    if (select(0, &f, nullptr, nullptr, &tv) <= 0) continue;
+    SOCKET c = accept(l, nullptr, nullptr);
+    if (c == INVALID_SOCKET) continue;
+    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof one);
+    { std::lock_guard<std::mutex> g(gQm); gQ.clear(); } gNeedKey = true;
+    handleConnection(c);
+  }
+  closesocket(l);
+}
+
+// ---------------- renderer ----------------
+static const char* kHlsl = R"(
+cbuffer CB : register(b0) { int rot; int3 pad; };
+Texture2D ty : register(t0); Texture2D tuv : register(t1); SamplerState ss : register(s0);
+struct VO { float4 p : SV_Position; float2 uv : TEXCOORD0; };
+VO vs(uint id : SV_VertexID) { VO o; float2 t = float2((id << 1) & 2, id & 2); o.uv = t; o.p = float4(t * float2(2, -2) + float2(-1, 1), 0, 1); return o; }
+float4 ps(VO i) : SV_Target {
+  float2 u = i.uv; float2 s = u;
+  if (rot == 1) s = float2(u.y, 1 - u.x); else if (rot == 2) s = 1 - u; else if (rot == 3) s = float2(1 - u.y, u.x);
+  float y = ty.Sample(ss, s).r; float2 c = tuv.Sample(ss, s).rg;
+  y = (y - 16.0 / 255.0) * (255.0 / 219.0); c = (c - 128.0 / 255.0) * (255.0 / 224.0);
+  float3 rgb = float3(y + 1.5748 * c.y, y - 0.1873 * c.x - 0.4681 * c.y, y + 1.8556 * c.x);
+  return float4(saturate(rgb), 1);
+})";
+
+struct Renderer {
+  ComPtr<ID3D11Device> dev; ComPtr<ID3D11DeviceContext> ctx; ComPtr<IDXGISwapChain1> sc; ComPtr<ID3D11RenderTargetView> rtv;
+  ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps; ComPtr<ID3D11SamplerState> smp; ComPtr<ID3D11Buffer> cb;
+  ComPtr<ID3D11Texture2D> ty, tuv; ComPtr<ID3D11ShaderResourceView> sy, suv;
+  int tw = 0, th = 0, bw = 0, bh = 0; bool haveFrame = false;
+  int mode = 0, userRot = 0; float zoom = 1.f;  // mode: 0 fit 1 stretch 2 crop 3 original
+
+  bool init(HWND h) {
+    UINT fl = 0;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, fl, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx))) return false;
+    ComPtr<IDXGIDevice> dd; dev.As(&dd); ComPtr<IDXGIAdapter> ad; dd->GetAdapter(&ad); ComPtr<IDXGIFactory2> fac; ad->GetParent(IID_PPV_ARGS(&fac));
+    DXGI_SWAP_CHAIN_DESC1 d{}; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; d.BufferCount = 2;
+    d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; d.Scaling = DXGI_SCALING_NONE;
+    RECT rc; GetClientRect(h, &rc); d.Width = std::max<LONG>(rc.right, 1); d.Height = std::max<LONG>(rc.bottom, 1);
+    if (FAILED(fac->CreateSwapChainForHwnd(dev.Get(), h, &d, nullptr, nullptr, &sc))) return false;
+    fac->MakeWindowAssociation(h, DXGI_MWA_NO_ALT_ENTER);
+    ComPtr<ID3DBlob> vb, pb, err;
+    if (FAILED(D3DCompile(kHlsl, strlen(kHlsl), nullptr, nullptr, nullptr, "vs", "vs_5_0", 0, 0, &vb, &err))) return false;
+    if (FAILED(D3DCompile(kHlsl, strlen(kHlsl), nullptr, nullptr, nullptr, "ps", "ps_5_0", 0, 0, &pb, &err))) return false;
+    dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &vs);
+    dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &ps);
+    D3D11_SAMPLER_DESC sd{}; sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    dev->CreateSamplerState(&sd, &smp);
+    D3D11_BUFFER_DESC bd{}; bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    dev->CreateBuffer(&bd, nullptr, &cb);
+    return resize(d.Width, d.Height);
+  }
+  bool resize(int w, int h) {
+    if (!sc || w <= 0 || h <= 0) return true;
+    rtv.Reset(); ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    if (FAILED(sc->ResizeBuffers(0, UINT(w), UINT(h), DXGI_FORMAT_UNKNOWN, 0))) return false;
+    ComPtr<ID3D11Texture2D> bb; sc->GetBuffer(0, IID_PPV_ARGS(&bb));
+    if (FAILED(dev->CreateRenderTargetView(bb.Get(), nullptr, &rtv))) return false;
+    bw = w; bh = h; return true;
+  }
+  void upload(const Nv12& f) {
+    if (f.w != tw || f.h != th) {
+      D3D11_TEXTURE2D_DESC d{}; d.Width = UINT(f.w); d.Height = UINT(f.h); d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_R8_UNORM;
+      d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_SHADER_RESOURCE; d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+      ty.Reset(); tuv.Reset(); sy.Reset(); suv.Reset();
+      dev->CreateTexture2D(&d, nullptr, &ty);
+      d.Width = UINT(f.w / 2); d.Height = UINT(f.h / 2); d.Format = DXGI_FORMAT_R8G8_UNORM;
+      dev->CreateTexture2D(&d, nullptr, &tuv);
+      dev->CreateShaderResourceView(ty.Get(), nullptr, &sy); dev->CreateShaderResourceView(tuv.Get(), nullptr, &suv);
+      tw = f.w; th = f.h;
+    }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(ctx->Map(ty.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { for (int y = 0; y < f.h; y++) memcpy((uint8_t*)m.pData + size_t(y) * m.RowPitch, &f.y[size_t(y) * f.w], f.w); ctx->Unmap(ty.Get(), 0); }
+    if (SUCCEEDED(ctx->Map(tuv.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { for (int y = 0; y < f.h / 2; y++) memcpy((uint8_t*)m.pData + size_t(y) * m.RowPitch, &f.uv[size_t(y) * f.w], f.w); ctx->Unmap(tuv.Get(), 0); }
+    haveFrame = true;
+  }
+  void draw() {
+    if (!rtv) return;
+    float clear[4] = {0.05f, 0.05f, 0.07f, 1};
+    ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+    ctx->ClearRenderTargetView(rtv.Get(), clear);
+    if (haveFrame) {
+      int rot = (userRot + sStreamRot.load()) & 3;
+      float iw = float((rot & 1) ? th : tw), ih = float((rot & 1) ? tw : th);
+      float W = float(bw), H = float(bh), vw, vh;
+      if (mode == 1) { vw = W; vh = H; }
+      else { float s = mode == 0 ? std::min(W / iw, H / ih) : mode == 2 ? std::max(W / iw, H / ih) : 1.f; vw = iw * s; vh = ih * s; }
+      vw *= zoom; vh *= zoom;
+      D3D11_VIEWPORT vp{(W - vw) / 2, (H - vh) / 2, vw, vh, 0, 1};
+      ctx->RSSetViewports(1, &vp);
+      int cbd[4] = {rot, 0, 0, 0}; ctx->UpdateSubresource(cb.Get(), 0, nullptr, cbd, 0, 0);
+      ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); ctx->IASetInputLayout(nullptr);
+      ctx->VSSetShader(vs.Get(), nullptr, 0); ctx->PSSetShader(ps.Get(), nullptr, 0);
+      ctx->PSSetConstantBuffers(0, 1, cb.GetAddressOf()); ctx->PSSetSamplers(0, 1, smp.GetAddressOf());
+      ID3D11ShaderResourceView* v[2] = {sy.Get(), suv.Get()}; ctx->PSSetShaderResources(0, 2, v);
+      ctx->Draw(3, 0);
+    }
+    sc->Present(0, 0);
+  }
+};
+
+// ---------------- window ----------------
+static Renderer gR; static bool gFull = false, gTop = false; static WINDOWPLACEMENT gPrev{sizeof(WINDOWPLACEMENT)};
+static uint64_t gLastFrames = 0, gLastBytes = 0, gLastT = 0;
+
+static void toggleFullscreen(HWND h) {
+  if (!gFull) {
+    GetWindowPlacement(h, &gPrev); MONITORINFO mi{sizeof mi}; GetMonitorInfo(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
+    SetWindowLong(h, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+    SetWindowPos(h, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED);
+    gFull = true;
+  } else {
+    SetWindowLong(h, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE); SetWindowPlacement(h, &gPrev);
+    SetWindowPos(h, gTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+    gFull = false;
+  }
+}
+
+static void renderNow() {
+  Nv12 f; bool have = false;
+  { std::lock_guard<std::mutex> g(gFm); if (gHavePending) { std::swap(f, gPending); gHavePending = false; have = true; } }
+  if (have) gR.upload(f);
+  gR.draw();
+}
+
+static void updateTitle(HWND h) {
+  uint64_t t = nowNs(), fr = sFrames.load(), by = sBytes.load();
+  double dt = double(t - gLastT) / 1e9; if (dt <= 0) return;
+  double fps = double(fr - gLastFrames) / dt, mbps = double(by - gLastBytes) * 8 / dt / 1e6;
+  gLastFrames = fr; gLastBytes = by; gLastT = t;
+  char b[512];
+  if (sConnected) {
+    uint64_t dc = sDecodeCount.load(); double dms = dc ? double(sDecodeNsSum.load()) / double(dc) / 1e6 : 0;
+    double ow = sOneWayMs.load();
+    snprintf(b, sizeof b, "ScreenShare | %dx%d %s %s | %.1f fps | %.1f Mbps | decode %.1f ms | net~%s ms | dropped %llu%s",
+             sW.load(), sH.load(), sCodec.load() == 1 ? "H.264" : "HEVC", sHw ? "HW(D3D11VA)" : "SW", fps, mbps, dms,
+             ow >= 0 ? std::to_string(ow).substr(0, 5).c_str() : "?", (unsigned long long)sDropped.load(), gRecord ? " | REC" : "");
+  } else { std::lock_guard<std::mutex> g(gStatusM); snprintf(b, sizeof b, "ScreenShare | %s", gStatus.c_str()); }
+  SetWindowTextA(h, b);
+}
+
+static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  switch (m) {
+    case WM_SIZE: if (w != SIZE_MINIMIZED) { gR.resize(LOWORD(l), HIWORD(l)); renderNow(); } return 0;
+    case WM_APP: case WM_PAINT: { renderNow(); ValidateRect(h, nullptr); return 0; }
+    case WM_TIMER: updateTitle(h); return 0;
+    case WM_MOUSEWHEEL: { short d = GET_WHEEL_DELTA_WPARAM(w); gR.zoom = std::clamp(gR.zoom * (d > 0 ? 1.1f : 1 / 1.1f), 0.2f, 8.f); renderNow(); return 0; }
+    case WM_KEYDOWN:
+      if (w == VK_F11 || w == VK_RETURN) toggleFullscreen(h);
+      else if (w == VK_ESCAPE && gFull) toggleFullscreen(h);
+      else if (w == 'M') gR.mode = (gR.mode + 1) & 3;
+      else if (w == 'R') gR.userRot = (gR.userRot + 1) & 3;
+      else if (w == '0') { gR.zoom = 1; gR.userRot = 0; gR.mode = 0; }
+      else if (w == 'T') { gTop = !gTop; SetWindowPos(h, gTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); }
+      else if (w == VK_F9) gRecord = !gRecord.load();
+      renderNow(); return 0;
+    case WM_DESTROY: gQuit = true; PostQuitMessage(0); return 0;
+  }
+  return DefWindowProc(h, m, w, l);
+}
+
+int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int) {
+  WNDCLASSA wc{}; wc.lpfnWndProc = wndProc; wc.hInstance = hi; wc.lpszClassName = "SSRecv"; wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+  RegisterClassA(&wc);
+  gWnd = CreateWindowA("SSRecv", "ScreenShare", WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 700, nullptr, nullptr, hi, nullptr);
+  if (!gR.init(gWnd)) { MessageBoxA(nullptr, "Direct3D 11 initialisation failed.", "ScreenShare", MB_ICONERROR); return 1; }
+  SetTimer(gWnd, 1, 500, nullptr);
+  gLastT = nowNs();
+  std::thread nt(netThread), dt(decoderThread);
+  MSG msg;
+  while (GetMessage(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessage(&msg); }
+  gQuit = true; gQcv.notify_all();
+  nt.join(); dt.join();
+  return 0;
+}

@@ -1,31 +1,42 @@
-# Gem Mirroring
+# Gem Mirroring — ReplayKit baseline
 
-**Gem Mirroring** is an independent iPhone-to-Windows 11 screen mirroring, low-latency gameplay capture, screen recording, virtual webcam, and standalone Phone Camera Studio suite.
+This branch replaces the previous experimental ScreenCaptureKit/JPEG path with the ReplayKit-based implementation from the owner's working `filmybro48-ship-it/screenshare-` repository (`release-v0.1`, source commit `be45c036c28280b6f318f5efcc80325e481efeeb`). The owner reports that this reference implementation works on their iPhone 17 Pro Max running iOS 27.3.
 
-> **Project Isolation Notice:** Gem Mirroring is a completely separate repository and codebase. It does not share code, build artifacts, or configuration with `Gem Camera`.
+## Active mirroring path
 
-## Target Reference Environment
+1. The iPhone app discovers the Windows receiver using Bonjour (`_screenshare._tcp`).
+2. The user starts the system ReplayKit broadcast from the app.
+3. The Broadcast Upload Extension receives screen sample buffers and encodes H.264/HEVC with VideoToolbox.
+4. The extension sends framed video over TCP port `5005` on the local network.
+5. The Windows receiver decodes with FFmpeg (D3D11VA hardware decode where available, software fallback) and renders with Direct3D 11.
 
-* **iPhone:** iPhone 17 Pro Max, iOS 27.3 (USB-C and local Wi-Fi)
-* **Windows PC:** Windows 11 Pro, AMD Ryzen 9 9900X3D, NVIDIA RTX 5070, 32 GB DDR5-6000
+The original app identifiers are preserved so an existing ScreenShare installation keeps its identity:
+- App: `com.filmybro.screenshare`
+- Broadcast extension: `com.filmybro.screenshare.broadcast`
 
-## Milestone 1 Status (Foundation Only)
+## Build outputs
 
-This repository currently contains **Milestone 1**:
-* Repository structure for iOS (`Swift`/`SwiftUI`, `ReplayKit` Broadcast Upload Extension, `PhoneCameraStudio` module, shared `GEMM v1` Swift Package) and Windows (`C#`/`.NET 8`/`WinUI 3`, native `C++20` media engine, Windows Media Foundation Virtual Camera module).
-* Authoritative technical feasibility and iOS 27.3 limitations documentation.
-* `GEMM v1` binary packet specification and JSON Schemas.
-* Cross-language `GEMM v1` binary packet codec implementations (`Swift`, `C#`, `C++20`) and unit test suites.
-* GitHub Actions CI workflows for protocol validation, Windows builds/tests, and iOS builds/tests.
+- iOS: unsigned device IPA, built using the same `macos-26-intel` runner used successfully by the reference repository. The iOS deployment target is 16.0. The reference run used Xcode 26.6 / iOS 26.5 SDK.
+- Windows: complete x64 ZIP containing `ScreenShareReceiver.exe` and the required FFmpeg runtime DLLs.
 
-Screen capture, camera streaming, USB/Wi-Fi transport, NVDEC/NVENC pipelines, WASAPI mixing, and virtual camera streaming are **not yet implemented** in Milestone 1 and will be built in subsequent milestones. See [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) for exact verification status.
+The iOS workflow checks that both app and extension binaries are present, validates their bundle identifiers and verifies `RPBroadcastProcessModeSampleBuffer` before packaging.
 
-## Documentation Index
+## Use
 
-* [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — End-to-end system, media, transport, and security architecture
-* [`docs/TECHNICAL_FEASIBILITY.md`](docs/TECHNICAL_FEASIBILITY.md) — Capability matrix (`VERIFIED`, `NEEDS PROTOTYPE`, `UNSUPPORTED`)
-* [`docs/IOS_LIMITATIONS.md`](docs/IOS_LIMITATIONS.md) — iOS 27.3 ReplayKit deprecation, ScreenCaptureKit, memory caps, BGMI audio, and control restrictions
-* [`docs/WINDOWS_BUILD.md`](docs/WINDOWS_BUILD.md) — Local Windows 11 build prerequisites and macOS/Xcode CI signing guide
-* [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) — Documented engineering and platform constraints
-* [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md) — Honest implementation, compilation, unit test, and hardware verification ledger
-* [`protocol/Documentation/GEMM_V1_SPEC.md`](protocol/Documentation/GEMM_V1_SPEC.md) — `GEMM v1` wire protocol specification
+1. Extract the Windows ZIP as a complete folder and run `ScreenShareReceiver.exe`.
+2. Allow the receiver through Windows Firewall on a private network.
+3. Keep the iPhone and PC on the same local network. Ethernet on the PC and Wi-Fi on the iPhone are fine when they share the same LAN.
+4. Open ScreenShare on the iPhone, tap **Start mirroring**, select the ScreenShare broadcast, and tap **Start Broadcast**.
+
+## Current scope and limitations
+
+- Wi-Fi/LAN only; USB-C/usbmuxd transport is not implemented.
+- Video only; app audio and microphone forwarding are not implemented.
+- The TCP stream is not encrypted or paired. Use only on a trusted private network.
+- No OBS virtual camera or Windows Media Foundation virtual-camera integration in this baseline.
+- The iPhone must explicitly start each ReplayKit broadcast. Protected/DRM content may be unavailable to ReplayKit.
+- Bonjour currently connects the extension to the first discovered receiver; a multi-PC selection flow is not implemented.
+
+## Verification policy
+
+The source repository's latest `release-v0.1` run (`51054309686`) passed its Windows, iOS and release jobs. Its iOS log shows macOS 26.7.3, Xcode 26.6, and the iOS 26.5 SDK; the generated IPA included the `BroadcastExt.appex`. The owner reports a successful real-device test on iOS 27.3. This port must pass its own CI before its artifacts are called ready; the CI build alone is not a substitute for an end-to-end test.

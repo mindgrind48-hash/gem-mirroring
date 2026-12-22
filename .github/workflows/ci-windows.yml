@@ -1,44 +1,82 @@
-name: CI - Windows
+name: CI - Windows ReplayKit Receiver
 
 on:
   push:
     paths:
-      - "windows/**"
+      - "windows/receiver/**"
+      - "windows/README.txt"
+      - "protocol/**"
       - ".github/workflows/ci-windows.yml"
   pull_request:
     paths:
-      - "windows/**"
+      - "windows/receiver/**"
+      - "windows/README.txt"
+      - "protocol/**"
       - ".github/workflows/ci-windows.yml"
+  workflow_dispatch:
 
 jobs:
-  build-and-test-windows:
+  build-and-package:
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up .NET 8
-        uses: actions/setup-dotnet@v4
+      - name: Download FFmpeg LGPL shared development package
+        shell: pwsh
+        run: |
+          $urls = @(
+            'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-lgpl-shared-7.1.zip',
+            'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl-shared.zip'
+          )
+          $downloaded = $false
+          foreach ($url in $urls) {
+            try { Invoke-WebRequest $url -OutFile ffmpeg.zip -ErrorAction Stop; $downloaded = $true; break }
+            catch { Write-Host "Download failed: $url" }
+          }
+          if (-not $downloaded) { throw 'Could not download FFmpeg development package.' }
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg
+          $root = (Get-ChildItem ffmpeg -Directory | Select-Object -First 1).FullName
+          "FFROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build protocol library and tests
+        shell: pwsh
+        run: |
+          cmake -S protocol -B pbuild -G 'Visual Studio 17 2022' -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build pbuild --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\pbuild\Release\test_protocol.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows H.264/HEVC receiver
+        shell: pwsh
+        run: |
+          cmake -S windows/receiver -B wbuild -G 'Visual Studio 17 2022' -A x64 -DFFMPEG_DIR="$env:FFROOT"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build wbuild --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path 'wbuild/Release/ScreenShareReceiver.exe')) { throw 'Receiver executable was not created.' }
+
+      - name: Package complete Windows x64 folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/ScreenShareReceiver | Out-Null
+          Copy-Item 'wbuild/Release/ScreenShareReceiver.exe' 'dist/ScreenShareReceiver/'
+          foreach ($name in 'avcodec','avutil','swscale','swresample') {
+            $dll = Get-ChildItem "$env:FFROOT/bin" -Filter "$name-*.dll" | Select-Object -First 1
+            if (-not $dll) { throw "Missing FFmpeg runtime DLL: $name" }
+            Copy-Item $dll.FullName 'dist/ScreenShareReceiver/'
+          }
+          Copy-Item 'windows/README.txt' 'dist/ScreenShareReceiver/'
+          Compress-Archive -Path 'dist/ScreenShareReceiver/*' -DestinationPath 'GemMirroring-Windows-x64.zip' -Force
+          Get-ChildItem 'dist/ScreenShareReceiver'
+          if ((Get-Item 'GemMirroring-Windows-x64.zip').Length -lt 1000000) { throw 'Windows package unexpectedly small.' }
+
+      - name: Upload Windows x64 package
+        uses: actions/upload-artifact@v4
         with:
-          dotnet-version: "8.0.x"
-
-      - name: Restore and build .NET Core, Networking, and Tests
-        run: |
-          dotnet build windows/GemMirroring.Core/GemMirroring.Core.csproj -c Release
-          dotnet build windows/GemMirroring.Networking/GemMirroring.Networking.csproj -c Release
-          dotnet test windows/Tests/GemMirroring.Core.Tests/GemMirroring.Core.Tests.csproj -c Release --verbosity normal
-
-      - name: Build WinUI 3 UI Scaffold (x64)
-        run: |
-          dotnet build windows/GemMirroring.UI/GemMirroring.UI.csproj -c Release -p:Platform=x64
-
-      - name: Configure and build Native C++20 Engine and Tests
-        run: |
-          cmake -S windows/GemMirroring.Native -B windows/GemMirroring.Native/build -G "Visual Studio 17 2022" -A x64
-          cmake --build windows/GemMirroring.Native/build --config Release
-          ctest --test-dir windows/GemMirroring.Native/build -C Release --output-on-failure
-
-      - name: Configure and build Virtual Camera Module Scaffold
-        run: |
-          cmake -S windows/GemMirroring.VirtualCam -B windows/GemMirroring.VirtualCam/build -G "Visual Studio 17 2022" -A x64
-          cmake --build windows/GemMirroring.VirtualCam/build --config Release
+          name: GemMirroring-ReplayKit-Windows-x64
+          path: GemMirroring-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30

@@ -1,16 +1,12 @@
 name: GemMirroring
 options:
-  bundleIdPrefix: com.gemmirroring
+  bundleIdPrefix: com.filmybro
   deploymentTarget:
-    iOS: "17.0"
-
-packages:
-  GemMirroringProtocol:
-    path: Shared
+    iOS: "16.0"
 
 settings:
   base:
-    SWIFT_VERSION: "6.0"
+    SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 
@@ -19,40 +15,53 @@ targets:
     type: application
     platform: iOS
     sources:
-      - path: GemMirroring
-      - path: PhoneCameraStudio
+      - path: GemMirroring/GemMirroringApp.swift
+      - path: Shared/Protocol.swift
     info:
       path: GemMirroring/Info.plist
-    entitlements:
-      path: GemMirroring/GemMirroring.entitlements    dependencies:
-      - package: GemMirroringProtocol
-      - target: BroadcastUploadExtension
+      properties:
+        CFBundleDisplayName: ScreenShare
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSLocalNetworkUsageDescription: ScreenShare finds your Windows PC on the local network.
+        NSBonjourServices: [_screenshare._tcp]
+    dependencies:
+      - target: BroadcastExt
+        embed: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app
+        PRODUCT_BUNDLE_IDENTIFIER: com.filmybro.screenshare
+        PRODUCT_NAME: ScreenShare
+        GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
 
-  BroadcastUploadExtension:
+  BroadcastExt:
     type: app-extension
     platform: iOS
     sources:
-      - path: BroadcastUploadExtension
+      - path: BroadcastUploadExtension/SampleHandler.swift
+      - path: Shared/Protocol.swift
     info:
       path: BroadcastUploadExtension/Info.plist
-    entitlements:
-      path: BroadcastUploadExtension/BroadcastUploadExtension.entitlements
-    dependencies:
-      - package: GemMirroringProtocol
+      properties:
+        CFBundleDisplayName: ScreenShare
+        NSLocalNetworkUsageDescription: ScreenShare sends the broadcast to your PC on the local network.
+        NSBonjourServices: [_screenshare._tcp]
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).SampleHandler"
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app.BroadcastUploadExtension
+        PRODUCT_BUNDLE_IDENTIFIER: com.filmybro.screenshare.broadcast
+        PRODUCT_NAME: BroadcastExt
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
         TARGETED_DEVICE_FAMILY: "1,2"
 
-  GemMirroringTests:
-    type: bundle.unit-test
-    platform: iOS
-    sources:
-      - path: Shared/Tests/GemMirroringProtocolTests
-    dependencies:
-      - target: GemMirroring
-      - package: GemMirroringProtocol
+schemes:
+  GemMirroring:
+    build:
+      targets:
+        GemMirroring: all

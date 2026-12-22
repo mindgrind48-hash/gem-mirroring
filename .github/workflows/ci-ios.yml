@@ -1,4 +1,4 @@
-name: CI - iOS
+name: CI - iOS ReplayKit
 
 on:
   push:
@@ -9,31 +9,85 @@ on:
     paths:
       - "ios/**"
       - ".github/workflows/ci-ios.yml"
+  workflow_dispatch:
 
 jobs:
-  build-and-test-ios:
-    runs-on: macos-15
+  build-and-package-ios:
+    name: Build and package iPhone app (unsigned)
+    runs-on: macos-26-intel
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run Swift Package protocol tests
-        working-directory: ios/Shared
-        run: swift test --enable-test-discovery
+      - name: Inspect Mac and Xcode toolchain
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcodebuild -showsdks
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (prebuilt)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.43.0/xcodegen.zip
+          unzip -q xcodegen.zip -d xg
+          chmod +x xg/xcodegen/bin/xcodegen
+          xg/xcodegen/bin/xcodegen --version
 
       - name: Generate Xcode project
         working-directory: ios
-        run: xcodegen generate
+        run: ../xg/xcodegen/bin/xcodegen generate --spec project.yml
 
-      - name: Build iOS targets (unsigned CI check)
+      - name: Build iPhone device app and embedded broadcast extension
         working-directory: ios
         run: |
+          set -euo pipefail
           xcodebuild build \
             -project GemMirroring.xcodeproj \
             -scheme GemMirroring \
-            -destination 'generic/platform=iOS Simulator' \
-            -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+
+      - name: Verify app and ReplayKit extension
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/ScreenShare.app"
+          EXT="$APP/PlugIns/BroadcastExt.appex"
+          test -d "$APP"
+          test -x "$APP/ScreenShare"
+          test -d "$EXT"
+          test -x "$EXT/BroadcastExt"
+          plutil -lint "$APP/Info.plist"
+          plutil -lint "$EXT/Info.plist"
+          APP_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          EXT_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT/Info.plist")
+          MODE=$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:RPBroadcastProcessMode' "$EXT/Info.plist")
+          test "$APP_ID" = "com.filmybro.screenshare"
+          test "$EXT_ID" = "com.filmybro.screenshare.broadcast"
+          test "$MODE" = "RPBroadcastProcessModeSampleBuffer"
+
+      - name: Package unsigned IPA
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          rm -rf Payload GemMirroring-unsigned.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/ScreenShare.app Payload/
+          zip -qry GemMirroring-unsigned.ipa Payload
+          test -s GemMirroring-unsigned.ipa
+          unzip -l GemMirroring-unsigned.ipa | grep -F 'Payload/ScreenShare.app/ScreenShare'
+          unzip -l GemMirroring-unsigned.ipa | grep -F 'Payload/ScreenShare.app/PlugIns/BroadcastExt.appex/BroadcastExt'
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: GemMirroring-ReplayKit-unsigned-IPA
+          path: ios/GemMirroring-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
