@@ -69,3 +69,5 @@ The ReplayKit broadcast extension now listens for a local TCP connection on devi
 ## Phone app audio to Windows
 
 The ReplayKit extension now forwards the phone's **app audio** as bounded PCM S16LE packets. The Windows receiver plays the stream through the default Windows audio output with WASAPI and resamples through FFmpeg's libswresample. Use the receiver's Audio menu (or **A**) to mute/unmute it. Microphone forwarding is intentionally not enabled in this build. This path is awaiting CI and hardware validation.
+
+The **Quality** menu also provides **Low-latency mode** (3-frame receiver queue) and **Smoothness mode** (8-frame queue). Press **L** to toggle. These are queue policies, not measured latency guarantees.
