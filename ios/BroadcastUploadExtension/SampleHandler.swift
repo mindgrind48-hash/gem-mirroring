@@ -10,11 +10,12 @@ import UIKit
 class SampleHandler: RPBroadcastSampleHandler {
     private let q = DispatchQueue(label: "ss.net")
     private var browser: NWBrowser?
+    private var usbListener: NWListener?
     private var conn: NWConnection?
     private var acked = false
     private var useHEVC = false
     private var seqs = [UInt8: UInt32]()
-    private let parser = FrameParser()
+    private var parser = FrameParser()
 
     private let lock = NSLock()
     private var pending = 0            // frames handed to the socket but not yet flushed
@@ -35,24 +36,18 @@ class SampleHandler: RPBroadcastSampleHandler {
 
     // MARK: lifecycle
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
-        let b = NWBrowser(for: .bonjour(type: "_screenshare._tcp", domain: nil), using: .tcp)
-        browser = b
-        b.browseResultsChangedHandler = { [weak self] results, _ in
-            guard let self = self, self.conn == nil, let r = results.first else { return }
-            self.connect(to: r.endpoint)
-        }
-        b.start(queue: q)
-        q.asyncAfter(deadline: .now() + 10) { [weak self] in
-            guard let self = self, self.conn == nil else { return }
-            self.finishBroadcastWithError(NSError(domain: "ScreenShare", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                "No PC found. Start ScreenShare Receiver on the PC (same Wi-Fi/network) and allow it through the firewall."]))
-        }
+        startUSBListener()
+        startWiFiBrowser()
+        // Keep the ReplayKit broadcast alive while waiting: a USB tunnel may appear later,
+        // and Wi-Fi discovery continues in parallel as the fallback transport.
     }
 
     override func broadcastFinished() {
         send(.bye, payload: { var w = ByteWriter(); w.u16(0); return w.data }())
         q.sync {}
-        conn?.cancel(); browser?.cancel()
+        conn?.cancel()
+        browser?.cancel()
+        usbListener?.cancel()
         if let s = session { VTCompressionSessionInvalidate(s) }
         if let transfer = pixelTransferSession { VTPixelTransferSessionInvalidate(transfer) }
         pixelTransferSession = nil
@@ -60,21 +55,90 @@ class SampleHandler: RPBroadcastSampleHandler {
     }
 
     // MARK: network
-    private func connect(to ep: NWEndpoint) {
-        browser?.cancel()
-        let tcp = NWProtocolTCP.Options(); tcp.noDelay = true
-        let c = NWConnection(to: ep, using: NWParameters(tls: nil, tcp: tcp))
-        conn = c
-        c.stateUpdateHandler = { [weak self] st in
-            guard let self = self else { return }
-            switch st {
-            case .ready: self.sendHello(); self.receiveLoop()
-            case .failed, .cancelled:
-                if self.conn === c { self.finishBroadcastWithError(NSError(domain: "ScreenShare", code: 2, userInfo: [NSLocalizedDescriptionKey: "Connection to PC lost"])) }
-            default: break
+    // USB path: the Windows host can forward localhost:5505 to device TCP port 5005
+    // using Apple's usbmux service and the iproxy utility.
+    private func startUSBListener() {
+        do {
+            let listener = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: 5005)!)
+            listener.newConnectionHandler = { [weak self] incoming in
+                guard let self else { incoming.cancel(); return }
+                self.attach(incoming, transport: "USB")
+            }
+            listener.stateUpdateHandler = { [weak self] state in
+                if case .failed(let error) = state {
+                    self?.q.async {
+                        // USB listener failure must not stop the normal Wi-Fi path.
+                        NSLog("ScreenShare USB listener unavailable: %@", error.localizedDescription)
+                    }
+                }
+            }
+            usbListener = listener
+            listener.start(queue: q)
+        } catch {
+            NSLog("ScreenShare could not start USB listener: %@", error.localizedDescription)
+        }
+    }
+
+    private func startWiFiBrowser() {
+        guard browser == nil else { return }
+        let b = NWBrowser(for: .bonjour(type: "_screenshare._tcp", domain: nil), using: .tcp)
+        browser = b
+        b.browseResultsChangedHandler = { [weak self] results, _ in
+            guard let self = self, self.conn == nil, let r = results.first else { return }
+            self.connect(to: r.endpoint)
+        }
+        b.stateUpdateHandler = { state in
+            if case .failed(let error) = state {
+                NSLog("ScreenShare Wi-Fi discovery failed: %@", error.localizedDescription)
             }
         }
-        c.start(queue: q)
+        b.start(queue: q)
+    }
+
+    private func connect(to endpoint: NWEndpoint) {
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let connection = NWConnection(to: endpoint, using: NWParameters(tls: nil, tcp: tcp))
+        attach(connection, transport: "Wi-Fi")
+    }
+
+    private func attach(_ connection: NWConnection, transport: String) {
+        // A newly arriving USB session takes priority over the current Wi-Fi session.
+        // If a USB session disconnects, Bonjour remains active and can reconnect over Wi-Fi.
+        if let existing = conn, existing !== connection {
+            existing.cancel()
+        }
+        conn = connection
+        acked = false
+        parser = FrameParser()
+        seqs.removeAll(keepingCapacity: true)
+        let current = connection
+        connection.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                NSLog("ScreenShare connected over %@", transport)
+                self.sendHello()
+                self.receiveLoop(for: current)
+            case .failed(let error):
+                if self.conn === current {
+                    self.conn = nil
+                    self.acked = false
+                    self.parser = FrameParser()
+                    NSLog("ScreenShare %@ transport failed: %@", transport, error.localizedDescription)
+                }
+            case .cancelled:
+                if self.conn === current {
+                    self.conn = nil
+                    self.acked = false
+                    self.parser = FrameParser()
+                    NSLog("ScreenShare %@ transport disconnected", transport)
+                }
+            default:
+                break
+            }
+        }
+        connection.start(queue: q)
     }
 
     private func sendHello() {
@@ -86,27 +150,47 @@ class SampleHandler: RPBroadcastSampleHandler {
         send(.hello, payload: w.data)
     }
 
-    private func send(_ t: MsgType, payload: Data, counted: Bool = false) {
+    private func send(_ type: MsgType, payload: Data, counted: Bool = false) {
+        guard let target = conn else {
+            if counted { lock.lock(); pending = max(0, pending - 1); lock.unlock() }
+            return
+        }
         q.async { [weak self] in
-            guard let self = self, let c = self.conn else { return }
-            let s = self.seqs[t.rawValue] ?? 0; self.seqs[t.rawValue] = s &+ 1
-            let d = encodeFrame(type: t, seq: s, payload: payload)
-            c.send(content: d, completion: .contentProcessed { [weak self] _ in
-                if counted, let self = self { self.lock.lock(); self.pending -= 1; self.lock.unlock() }
+            guard let self = self, self.conn === target else {
+                if counted, let self {
+                    self.lock.lock(); self.pending = max(0, self.pending - 1); self.lock.unlock()
+                }
+                return
+            }
+            let sequence = self.seqs[type.rawValue] ?? 0
+            self.seqs[type.rawValue] = sequence &+ 1
+            let frame = encodeFrame(type: type, seq: sequence, payload: payload)
+            target.send(content: frame, completion: .contentProcessed { [weak self] _ in
+                if counted, let self {
+                    self.lock.lock(); self.pending = max(0, self.pending - 1); self.lock.unlock()
+                }
             })
         }
     }
 
-    private func receiveLoop() {
-        conn?.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, err in
-            guard let self = self else { return }
-            if let d = data, !d.isEmpty {
-                self.parser.feed(d)
-                while let m = self.parser.next() { self.handle(type: m.type, payload: m.payload) }
-                if self.parser.failed { self.conn?.cancel(); return }
+    private func receiveLoop(for connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, error in
+            guard let self = self, self.conn === connection else { return }
+            if let data, !data.isEmpty {
+                self.parser.feed(data)
+                while let message = self.parser.next() {
+                    self.handle(type: message.type, payload: message.payload)
+                }
+                if self.parser.failed {
+                    connection.cancel()
+                    return
+                }
             }
-            if done || err != nil { return }
-            self.receiveLoop()
+            if done || error != nil {
+                connection.cancel()
+                return
+            }
+            self.receiveLoop(for: connection)
         }
     }
 
