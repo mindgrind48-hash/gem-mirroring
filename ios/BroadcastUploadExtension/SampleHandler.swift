@@ -2,6 +2,7 @@ import ReplayKit
 import VideoToolbox
 import Network
 import CoreMedia
+import AudioToolbox
 import UIKit
 
 /// Broadcast Upload Extension: receives raw screen frames from ReplayKit, encodes them with VideoToolbox
@@ -18,7 +19,9 @@ class SampleHandler: RPBroadcastSampleHandler {
     private var parser = FrameParser()
 
     private let lock = NSLock()
-    private var pending = 0            // frames handed to the socket but not yet flushed
+    private var pending = 0            // video frames handed to the socket but not yet flushed
+    private var pendingAudio = 0
+    private var audioConfigSignature: String?
     private var forceKey = true
     private var session: VTCompressionSession?
     private var encW = 0, encH = 0
@@ -151,14 +154,29 @@ class SampleHandler: RPBroadcastSampleHandler {
     }
 
     private func send(_ type: MsgType, payload: Data, counted: Bool = false) {
+        let isAudioFrame = type == .audioFrame
+        lock.lock()
+        if isAudioFrame && pendingAudio >= 4 {
+            lock.unlock()
+            return
+        }
+        if isAudioFrame { pendingAudio += 1 }
+        lock.unlock()
+
         guard let target = conn else {
-            if counted { lock.lock(); pending = max(0, pending - 1); lock.unlock() }
+            lock.lock()
+            if counted { pending = max(0, pending - 1) }
+            if isAudioFrame { pendingAudio = max(0, pendingAudio - 1) }
+            lock.unlock()
             return
         }
         q.async { [weak self] in
-            guard let self = self, self.conn === target else {
-                if counted, let self {
-                    self.lock.lock(); self.pending = max(0, self.pending - 1); self.lock.unlock()
+            guard let self, self.conn === target else {
+                if let self {
+                    self.lock.lock()
+                    if counted { self.pending = max(0, self.pending - 1) }
+                    if isAudioFrame { self.pendingAudio = max(0, self.pendingAudio - 1) }
+                    self.lock.unlock()
                 }
                 return
             }
@@ -166,8 +184,11 @@ class SampleHandler: RPBroadcastSampleHandler {
             self.seqs[type.rawValue] = sequence &+ 1
             let frame = encodeFrame(type: type, seq: sequence, payload: payload)
             target.send(content: frame, completion: .contentProcessed { [weak self] _ in
-                if counted, let self {
-                    self.lock.lock(); self.pending = max(0, self.pending - 1); self.lock.unlock()
+                if let self {
+                    self.lock.lock()
+                    if counted { self.pending = max(0, self.pending - 1) }
+                    if isAudioFrame { self.pendingAudio = max(0, self.pendingAudio - 1) }
+                    self.lock.unlock()
                 }
             })
         }
@@ -225,8 +246,71 @@ class SampleHandler: RPBroadcastSampleHandler {
         }
     }
 
+    // MARK: audio
+    // Send ReplayKit app audio as bounded PCM S16LE frames. Microphone audio is deliberately
+    // excluded in this baseline to avoid echo/feedback; app/system audio is the mirrored audio.
+    private func processAppAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
+        guard acked,
+              let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbdPointer = CMAudioFormatDescriptionGetStreamBasicDescription(formatDescription),
+              let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+
+        let asbd = asbdPointer.pointee
+        let channels = Int(asbd.mChannelsPerFrame)
+        let sampleRate = Int(asbd.mSampleRate.rounded())
+        let bytesPerFrame = Int(asbd.mBytesPerFrame)
+
+        let signed16 = (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0
+            && (asbd.mFormatFlags & kAudioFormatFlagIsPacked) != 0
+            && (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0
+            && asbd.mBitsPerChannel == 16
+            && asbd.mFormatID == kAudioFormatLinearPCM
+
+        guard signed16, (channels == 1 || channels == 2),
+              sampleRate >= 8000, sampleRate <= 96000,
+              bytesPerFrame == channels * 2 else {
+            return
+        }
+
+        let byteCount = CMBlockBufferGetDataLength(blockBuffer)
+        guard byteCount > 0,
+              byteCount <= 128 * 1024,
+              byteCount % bytesPerFrame == 0 else { return }
+        let frameCount = byteCount / bytesPerFrame
+        guard frameCount > 0, frameCount <= 8192 else { return }
+
+        var pcm = Data(count: byteCount)
+        let copyStatus = pcm.withUnsafeMutableBytes { destination -> OSStatus in
+            guard let base = destination.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
+            return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: byteCount, destination: base)
+        }
+        guard copyStatus == noErr else { return }
+
+        let signature = "\(sampleRate):\(channels):16"
+        if audioConfigSignature != signature {
+            var config = ByteWriter()
+            config.u8(1) // codec 1 = signed 16-bit little-endian PCM
+            config.u32(UInt32(sampleRate))
+            config.u8(UInt8(channels))
+            config.u8(16)
+            config.u16(UInt16(bytesPerFrame))
+            send(.audioConfig, payload: config.data)
+            audioConfigSignature = signature
+        }
+
+        var frame = ByteWriter()
+        frame.u64(nowNs())
+        frame.u32(UInt32(frameCount))
+        frame.bytes(pcm)
+        send(.audioFrame, payload: frame.data)
+    }
+
     // MARK: capture + encode
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
+        if sampleBufferType == .audioApp {
+            processAppAudioSampleBuffer(sampleBuffer)
+            return
+        }
         guard sampleBufferType == .video, acked, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         lock.lock()
