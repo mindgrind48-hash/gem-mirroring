@@ -32,11 +32,12 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 | Video rotation | Implemented via keyboard shortcut and visible View menu | Persist per-device preference. |
 | Crop / fit / stretch / original / zoom | Implemented via keyboard shortcuts and visible View menu | Persist per-device preferences. |
 | Hidden control bar | Implemented; hide/show receiver menu bar via H and View menu | Validate usability in a real receiver session. |
-| Control iPhone from PC | Not implemented | Investigate the Bluetooth HID peripheral route described in DouWan's FAQ. Show explicit compatibility status; do not fake touch injection where iOS blocks it. |
+| Control iPhone from PC | Windows BLE peripheral-role capability check is implemented and compiled; actual HID-over-GATT keyboard/mouse control is not implemented | Help menu reports whether the PC adapter supports BLE peripheral role. Next: implement HID-over-GATT reports, pairing flow and validate iOS pointer/keyboard control on hardware. |
 | Keyboard/mouse mobile gaming | DouWan lists this for Android wired only | Not part of the current iPhone build. Android sender/control support requires a separate Android port. |
 | Multi-device mirroring | Implemented in code as up to two isolated receiver child processes/windows. Windows CI passed two concurrent synthetic clients and confirmed a third is rejected (run 51106711598). | Each phone has its own decoder, window, audio queue and recording file. Two physical iPhones and resource use still need testing. The reference plan comparison says 2 Free / 10 VIP while marketing says up to 128; start with a verified 2-device target, not an untested 128 claim. |
 | Mirrored-screen virtual webcam for OBS / Zoom / Discord | OBS Window Capture → OBS Virtual Camera workflow and in-app Help instructions added; native Gem Windows Media Foundation virtual-camera driver not implemented | OBS workflow publishes the mirrored receiver window (not the phone camera). A native Media Foundation virtual-camera driver remains later work. |
-| Audio to PC | ReplayKit app-audio PCM frames and Windows WASAPI playback added. Windows build passed; A mute control/menu exists. | Current integrated iOS audio sender is awaiting the queued iOS CI build. Verify playback and A/V sync on the actual iPhone/PC. Microphone audio is intentionally excluded. |
+| Audio to PC | ReplayKit app-audio PCM frames (S16 and Float32 source conversion) and Windows WASAPI playback added. Windows build passed; A mute control/menu exists. | Current integrated iOS audio sender is awaiting the queued iOS CI build. Verify playback and A/V sync on the actual iPhone/PC. Microphone audio is intentionally excluded. |
+| Bluetooth Audio route (DouWan v4.5.0.1 addition) | Not implemented | Add optional Bluetooth audio transport/route detection, connection status and logs as a separate path for missing in-game voice chat. ReplayKit app audio over TCP is not a substitute for this route. |
 | Hardware decoding | D3D11VA attempted with FFmpeg software fallback | Add decoder diagnostics and a setting/guide; never disable a user's GPU globally. |
 | Android screen mirroring / no USB debugging | Not implemented | Separate Android sender project and compatibility tests. The no-USB-debug claim applies to Android, not iPhone. |
 | macOS receiver | Not implemented | Separate receiver port; current Windows deliverable remains Windows 11 x64. |
@@ -77,9 +78,9 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 - A native Windows Media Foundation virtual camera exposing the mirrored phone screen feed remains unimplemented.
 
 ### Stage 5 — iPhone control and audio
-- ReplayKit app audio and Windows WASAPI playback are implemented in source; Windows compile passed.
-- The integrated iOS audio sender is awaiting its current CI build; physical audio and A/V sync tests remain.
+- ReplayKit app audio and Windows WASAPI playback are implemented in source; Windows compile passed. The iOS Float32/S16 conversion is awaiting its latest CI build; physical audio/A/V-sync tests remain.
 - Windows capability detection uses `BluetoothAdapter.IsPeripheralRoleSupported` and the receiver Help menu reports compatibility. Implement the HID-over-GATT keyboard/mouse service, pairing flow, iOS pointer/keyboard setup guide, and physical test. Do not claim full remote touch control where iOS does not expose a public API.
+- DouWan's newer Bluetooth Audio route for missing in-game voice chat is separate from ReplayKit app audio and remains to be implemented.
 
 ### Stage 6 — Platform expansion
 - Android sender (including Android-specific no-USB-debug workflow and wired gaming controls).
@@ -88,8 +89,8 @@ Android sender and macOS receiver are separate platform ports; they are listed a
 
 ## Current CI ledger
 
-- Windows parity build and two-session synthetic integration test: PASS — https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51106711598
-- Advanced iOS sender build (USB/audio/quality integration): QUEUED — https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51102004697
+- Windows parity build, USB helper package, Bluetooth peripheral capability check, two-session synthetic integration test and startup smoke test: PASS — https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51108046027
+- Latest advanced iOS sender build including Float32/S16 app-audio conversion: QUEUED, runner not assigned — https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51108483886
 - Previous baseline ReplayKit IPA build: PASS — https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51094074779
 - Initial resolution-scaling sender build: PASS — https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51099072169
 - Physical iPhone 17 Pro Max + Windows 11 end-to-end tests: NOT YET VERIFIED for this feature branch.
