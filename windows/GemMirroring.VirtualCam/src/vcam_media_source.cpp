@@ -9,6 +9,8 @@
 #include <mfobjects.h>
 #include <mfreadwrite.h>
 #include <mfvirtualcamera.h>
+#include <ks.h>
+#include <ksmedia.h>
 #include <wrl.h>
 #include <wrl/implements.h>
 #include <atomic>
