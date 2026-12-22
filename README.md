@@ -1,78 +1,62 @@
-# Gem Mirroring — ReplayKit baseline
+# Gem Mirroring — ReplayKit screen mirroring
 
-This branch replaces the previous experimental ScreenCaptureKit/JPEG path with the ReplayKit-based implementation from the owner's working `filmybro48-ship-it/screenshare-` repository (`release-v0.1`, source commit `be45c036c28280b6f318f5efcc80325e481efeeb`). The owner reports that this reference implementation works on their iPhone 17 Pro Max running iOS 27.3.
+This branch uses the ReplayKit-based implementation imported from the owner's working `filmybro48-ship-it/screenshare-` repository (`release-v0.1`, source commit `be45c036c28280b6f318f5efcc80325e481efeeb`). The owner reports that the reference implementation works on their iPhone 17 Pro Max running iOS 27.3.
 
 ## Active mirroring path
 
-1. The iPhone app discovers the Windows receiver using Bonjour (`_screenshare._tcp`).
-2. The user starts the system ReplayKit broadcast from the app.
-3. The Broadcast Upload Extension receives screen sample buffers and encodes H.264/HEVC with VideoToolbox.
-4. The extension sends framed video over TCP port `5005` on the local network.
-5. The Windows receiver decodes with FFmpeg (D3D11VA hardware decode where available, software fallback) and renders with Direct3D 11.
+1. The iPhone/iPad app starts a ReplayKit Broadcast Upload Extension.
+2. ReplayKit delivers screen frames; VideoToolbox encodes H.264 or HEVC.
+3. The phone can connect to the PC over Bonjour-discovered Wi-Fi, or through the experimental USB/usbmuxd tunnel.
+4. The Windows receiver decodes with FFmpeg (D3D11VA hardware decode where available, software fallback) and renders with Direct3D 11.
+5. The receiver supports recording, quality controls, audio playback, and up to two independent receiver windows.
 
-The original app identifiers are preserved so an existing ScreenShare installation keeps its identity:
+Original app identifiers are preserved:
 - App: `com.filmybro.screenshare`
 - Broadcast extension: `com.filmybro.screenshare.broadcast`
 
-## Build outputs
+## Current build status
 
-- iOS: unsigned device IPA, built using the same `macos-26-intel` runner used successfully by the reference repository. The iOS deployment target is 16.0. The reference run used Xcode 26.6 / iOS 26.5 SDK.
-- Windows: complete x64 ZIP containing `ScreenShareReceiver.exe` and the required FFmpeg runtime DLLs.
+- **Windows receiver:** latest parity branch CI passed on commit `38cb0a274deea0e4af17401b2a375b1e86c4da81`. The run built the receiver, packaged FFmpeg and iproxy dependencies, passed the startup smoke test, and passed the automated two-session/rejection test.
+  - [Windows CI run](https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51106711598)
+  - Package artifact: `GemMirroring-ReplayKit-Windows-x64`
+- **iOS baseline:** a device-target unsigned IPA was previously built successfully on the Intel macOS runner at [run 51094074779](https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51094074779). That artifact contains the baseline ReplayKit app and extension.
+- **Advanced iOS sender changes:** USB listener, app-audio forwarding, and negotiated resolution/FPS/bitrate changes are in source, but their current iOS build run [51102004697](https://github.com/mindgrind48-hash/gem-mirroring/actions/runs/51102004697) is still queued. Do not treat those additions as compiled or ready until that run passes and a new IPA is uploaded.
 
-The iOS workflow checks that both app and extension binaries are present, validates their bundle identifiers and verifies `RPBroadcastProcessModeSampleBuffer` before packaging.
+## Windows setup
 
-## Use
+1. Extract the whole Windows ZIP into one folder; keep all DLLs and `iproxy.exe` beside `ScreenShareReceiver.exe`.
+2. Run `ScreenShareReceiver.exe`.
+3. Allow it through Windows Firewall on a Private network.
+4. For Wi-Fi, keep the iPhone and PC on the same LAN.
+5. For USB, install Apple's Apple Devices app or iTunes so Apple Mobile Device Service is present, connect a data-capable cable, unlock the iPhone and accept the Trust prompt.
+6. Open ScreenShare on the iPhone, tap **Start mirroring**, select ScreenShare, then tap **Start Broadcast**.
 
-1. Extract the Windows ZIP as a complete folder and run `ScreenShareReceiver.exe`.
-2. Allow the receiver through Windows Firewall on a private network.
-3. Keep the iPhone and PC on the same local network. Ethernet on the PC and Wi-Fi on the iPhone are fine when they share the same LAN.
-4. Open ScreenShare on the iPhone, tap **Start mirroring**, select the ScreenShare broadcast, and tap **Start Broadcast**.
+## Receiver features in this branch
 
-## Current scope and limitations
+- View menu: rotate, fit/stretch/crop/original, zoom and fullscreen.
+- Hide/show the receiver menu bar with **H**.
+- Record with **F9** or the Recording menu. The receiver remuxes the captured stream to MP4 when FFmpeg can parse it; it keeps the raw H.264/HEVC stream as a fallback if remuxing fails.
+- Quality controls: requested 30/60/120 FPS caps and 8/20/40 Mbps bitrate presets. Requested caps are not guaranteed; actual FPS must be measured on the device.
+- Resolution and H.264/HEVC preference controls.
+- Low-latency (3-frame) and smoothness (8-frame) receiver queues.
+- ReplayKit app-audio forwarding to Windows WASAPI is implemented in code; its iOS build and hardware audio/sync tests remain pending.
+- Up to two concurrent phone sessions use separate receiver child processes/windows. CI tested two synthetic phone connections and a third-session rejection; two physical iPhones have not yet been tested together.
+- Mirrored-screen OBS workflow: OBS Window Capture + OBS Virtual Camera. This publishes the phone **screen**, not its camera.
 
-- Wi-Fi/LAN mirroring is implemented. A USB/usbmuxd bridge prototype is in the Windows package; it still needs physical-device verification.
-- ReplayKit app-audio to WASAPI playback is implemented in code and has passed the Windows compile; the iOS audio change still awaits its own CI build and physical testing. Microphone forwarding is not included.
-- The TCP stream is not encrypted or paired. Use only on a trusted private network.
-- OBS Window Capture → OBS Virtual Camera is documented as a workaround for publishing the mirrored screen. A native Gem Mirroring Media Foundation virtual-camera driver is not implemented yet.
-- The iPhone must explicitly start each ReplayKit broadcast. Protected/DRM content may be unavailable to ReplayKit.
-- Bonjour currently connects the extension to the first discovered receiver; the Windows receiver still handles one active phone stream at a time.
+## Important limitations and remaining parity work
 
-## Verification policy
+- USB/usbmuxd is a prototype. CI verifies packaging and process startup, not a real iPhone cable session. USB attach/detach and Wi-Fi fallback need physical verification.
+- The advanced iOS source changes for USB, audio and quality negotiation are awaiting the queued iOS build. The baseline IPA does not contain those advanced changes.
+- Bluetooth mouse/keyboard control of the iPhone is not implemented.
+- A native Gem Mirroring Media Foundation virtual-camera driver is not implemented; the OBS Window Capture workflow is the current workaround.
+- Android sender and macOS receiver are separate platform ports and are not implemented in this iPhone-to-Windows target.
+- No pairing or encryption is implemented. Use only a trusted private network.
+- Protected/DRM content may be unavailable to ReplayKit.
+- 2K/4K, 120 FPS, and under-100 ms latency are not guaranteed. The app must report measured source resolution, delivered FPS and measured latency; do not upscale and label it native 4K.
+- App-audio forwarding does not include microphone capture.
 
-The source repository's latest `release-v0.1` run (`51054309686`) passed its Windows, iOS and release jobs. Its iOS log shows macOS 26.7.3, Xcode 26.6, and the iOS 26.5 SDK; the generated IPA included the `BroadcastExt.appex`. The owner reports a successful real-device test on iOS 27.3. This port must pass its own CI before its artifacts are called ready; the CI build alone is not a substitute for an end-to-end test.
+## Scope
 
+The target is iPhone/iPad to Windows 11. This branch targets DouWan's **Plug and Play Screen Mirroring** feature set only. It excludes DouWan Camera phone-camera capture, multi-lens switching, beauty effects and camera-device streaming. See [DOUWAN_SCREEN_MIRRORING_PARITY.md](docs/DOUWAN_SCREEN_MIRRORING_PARITY.md) for the feature inventory and acceptance criteria.
 
-## Screen-mirroring feature parity
-
-See [DOUWAN_SCREEN_MIRRORING_PARITY.md](docs/DOUWAN_SCREEN_MIRRORING_PARITY.md) for the feature-by-feature comparison, staged implementation and verification criteria. This work targets DouWan's phone **screen mirroring** product only; it excludes the separate DouWan Camera phone-camera product.
-
-
-### Receiver controls
-
-The Windows receiver now has a View menu for scale mode, rotation, zoom, reset and fullscreen, plus a Recording menu. Press **H** to hide/show the menu bar, **F9** to start/stop recording, **M** to cycle fit/stretch/crop/original, **R** to rotate and use the mouse wheel to zoom. Recordings are remuxed to MP4 when FFmpeg can parse the stream; the raw H.264/HEVC stream is kept as a fallback if remuxing fails.
-
-The receiver's **Quality** menu negotiates 30/60/120 FPS caps and 8/20/40 Mbps bitrate on the next connection. The **Codec** menu can prefer H.264 or H.265/HEVC. The window title shows requested caps alongside measured FPS/throughput; 120 FPS is not guaranteed by iOS.
-
-
-## Mirrored screen in OBS / Zoom / Discord
-
-The Windows receiver Help menu includes this setup, and the full steps are in [OBS_VIRTUAL_CAMERA.md](docs/OBS_VIRTUAL_CAMERA.md). This uses OBS Window Capture + OBS Virtual Camera to publish the mirrored phone **screen**; it does not add phone-camera capture.
-
-
-## USB-C and Wi-Fi hybrid connection
-
-The ReplayKit broadcast extension now listens for a local TCP connection on device port 5005 while keeping Bonjour Wi-Fi discovery active. The Windows package starts the bundled `iproxy.exe` helper on localhost port 5505 and forwards it to the iPhone's port 5005. When a valid USB stream arrives, it takes priority over an existing Wi-Fi stream; if the USB connection drops, the iPhone's Bonjour browser remains available for Wi-Fi reconnection.
-
-**Windows prerequisite:** install Apple's **Apple Devices** app or iTunes so Apple Mobile Device Service is present. The bundled `iproxy` comes from the official libusbmuxd project and is distributed with its runtime DLLs and third-party notice. Use a data-capable USB cable and unlock/trust the PC on the iPhone. This USB route has not yet been physically tested with the target phone and PC.
-
-
-## Phone app audio to Windows
-
-The ReplayKit extension now forwards the phone's **app audio** as bounded PCM S16LE packets. The Windows receiver plays the stream through the default Windows audio output with WASAPI and resamples through FFmpeg's libswresample. Use the receiver's Audio menu (or **A**) to mute/unmute it. Microphone forwarding is intentionally not enabled in this build. This path is awaiting CI and hardware validation.
-
-The **Quality** menu also provides **Low-latency mode** (3-frame receiver queue) and **Smoothness mode** (8-frame queue). Press **L** to toggle. These are queue policies, not measured latency guarantees.
-
-
-## Multiple phones
-
-The receiver branch now has a two-session design: the PC hub hands each phone connection to its own receiver process/window, so the decoder, audio and recording state are separate. This code is undergoing Windows CI and has not yet been validated with two physical iPhones at once.
+`main` remains unchanged; do not merge the feature branch until the outstanding iOS build and physical-device checks are complete.
