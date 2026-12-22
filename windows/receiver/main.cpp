@@ -396,6 +396,56 @@ struct Renderer {
 
 // ---------------- window ----------------
 static Renderer gR; static bool gFull = false, gTop = false; static WINDOWPLACEMENT gPrev{sizeof(WINDOWPLACEMENT)};
+static HWND gToolbar = nullptr;
+static HWND gToolbarButtons[8] = {};
+static bool gToolbarVisible = true;
+static constexpr int kToolbarHeight = 38;
+enum ToolbarCommand : int {
+  CmdRotate = 4101, CmdFit, CmdStretch, CmdCrop, CmdOriginal,
+  CmdRecord, CmdFullscreen, CmdHide
+};
+
+static void updateToolbarLabels() {
+  if (gToolbarButtons[5]) SetWindowTextA(gToolbarButtons[5], gRecord.load() ? "Stop recording" : "Record");
+}
+
+static void createToolbar(HWND parent) {
+  gToolbar = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE,
+                             0, 0, 800, kToolbarHeight, parent, nullptr,
+                             GetModuleHandleA(nullptr), nullptr);
+  const char* labels[8] = {
+    "Rotate (R)", "Fit", "Stretch", "Crop", "Original",
+    "Record (F9)", "Fullscreen", "Hide bar (H)"
+  };
+  const int ids[8] = {
+    CmdRotate, CmdFit, CmdStretch, CmdCrop, CmdOriginal,
+    CmdRecord, CmdFullscreen, CmdHide
+  };
+  for (int i = 0; i < 8; ++i) {
+    gToolbarButtons[i] = CreateWindowExA(
+      0, "BUTTON", labels[i], WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+      0, 4, 90, 28, gToolbar, (HMENU)(INT_PTR)ids[i],
+      GetModuleHandleA(nullptr), nullptr
+    );
+  }
+}
+
+static void layoutToolbar(int width) {
+  if (!gToolbar) return;
+  MoveWindow(gToolbar, 0, 0, width, kToolbarHeight, TRUE);
+  const int n = 8, gap = 4, margin = 4;
+  const int buttonWidth = std::max(64, (width - 2 * margin - (n - 1) * gap) / n);
+  for (int i = 0; i < n; ++i) {
+    if (gToolbarButtons[i])
+      MoveWindow(gToolbarButtons[i], margin + i * (buttonWidth + gap), 4, buttonWidth, 28, TRUE);
+  }
+  updateToolbarLabels();
+}
+
+static void toggleToolbar() {
+  gToolbarVisible = !gToolbarVisible;
+  if (gToolbar) ShowWindow(gToolbar, gToolbarVisible ? SW_SHOW : SW_HIDE);
+}
 static uint64_t gLastFrames = 0, gLastBytes = 0, gLastT = 0;
 
 static void toggleFullscreen(HWND h) {
@@ -436,7 +486,29 @@ static void updateTitle(HWND h) {
 
 static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
-    case WM_SIZE: if (w != SIZE_MINIMIZED) { gR.resize(LOWORD(l), HIWORD(l)); renderNow(); } return 0;
+    case WM_SIZE:
+      if (w != SIZE_MINIMIZED) {
+        layoutToolbar(LOWORD(l));
+        gR.resize(LOWORD(l), HIWORD(l));
+        renderNow();
+      }
+      return 0;
+    case WM_COMMAND: {
+      const int id = LOWORD(w);
+      switch (id) {
+        case CmdRotate: gR.userRot = (gR.userRot + 1) & 3; break;
+        case CmdFit: gR.mode = 0; break;
+        case CmdStretch: gR.mode = 1; break;
+        case CmdCrop: gR.mode = 2; break;
+        case CmdOriginal: gR.mode = 3; break;
+        case CmdRecord: gRecord = !gRecord.load(); updateToolbarLabels(); break;
+        case CmdFullscreen: toggleFullscreen(h); break;
+        case CmdHide: toggleToolbar(); break;
+        default: return DefWindowProc(h, m, w, l);
+      }
+      renderNow();
+      return 0;
+    }
     case WM_APP: case WM_PAINT: { renderNow(); ValidateRect(h, nullptr); return 0; }
     case WM_TIMER: updateTitle(h); return 0;
     case WM_MOUSEWHEEL: { short d = GET_WHEEL_DELTA_WPARAM(w); gR.zoom = std::clamp(gR.zoom * (d > 0 ? 1.1f : 1 / 1.1f), 0.2f, 8.f); renderNow(); return 0; }
@@ -447,7 +519,11 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       else if (w == 'R') gR.userRot = (gR.userRot + 1) & 3;
       else if (w == '0') { gR.zoom = 1; gR.userRot = 0; gR.mode = 0; }
       else if (w == 'T') { gTop = !gTop; SetWindowPos(h, gTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); }
-      else if (w == VK_F9) gRecord = !gRecord.load();
+      else if (w == 'H') toggleToolbar();
+      else if (w == VK_F1) MessageBoxA(h,
+        "ScreenShare controls:\\nR: rotate 90 degrees\\nM: cycle fit/stretch/crop/original\\nF9: start/stop recording\\nH: hide/show controls\\nF11 or Enter: fullscreen\\nWheel: zoom\\nT: always on top\\n0: reset view",
+        "ScreenShare Help", MB_OK | MB_ICONINFORMATION);
+      else if (w == VK_F9) { gRecord = !gRecord.load(); updateToolbarLabels(); }
       renderNow(); return 0;
     case WM_DESTROY: gQuit = true; PostQuitMessage(0); return 0;
   }
@@ -458,6 +534,8 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int) {
   WNDCLASSA wc{}; wc.lpfnWndProc = wndProc; wc.hInstance = hi; wc.lpszClassName = "SSRecv"; wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
   RegisterClassA(&wc);
   gWnd = CreateWindowA("SSRecv", "ScreenShare", WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 700, nullptr, nullptr, hi, nullptr);
+  createToolbar(gWnd);
+  RECT initialClient{}; GetClientRect(gWnd, &initialClient); layoutToolbar(initialClient.right - initialClient.left);
   if (!gR.init(gWnd)) { MessageBoxA(nullptr, "Direct3D 11 initialisation failed.", "ScreenShare", MB_ICONERROR); return 1; }
   SetTimer(gWnd, 1, 500, nullptr);
   gLastT = nowNs();
