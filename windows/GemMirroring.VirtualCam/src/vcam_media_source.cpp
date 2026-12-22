@@ -49,13 +49,27 @@ HRESULT CreateVideoType(IMFMediaType** result) {
 }
 
 class GemVirtualCameraStream final :
-    public RuntimeClass<RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IMFMediaStream> {
+    public RuntimeClass<RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IMFMediaStream2> {
 public:
     HRESULT Initialize(IMFMediaSource* parent, IMFStreamDescriptor* descriptor) {
         if (!parent || !descriptor) return E_INVALIDARG;
         parent_ = parent;
         descriptor_ = descriptor;
-        return MFCreateEventQueue(&events_);
+        HRESULT hr = MFCreateEventQueue(&events_);
+        if (FAILED(hr)) return hr;
+        if (FAILED(hr = MFCreateAttributes(&attributes_, 8))) return hr;
+        if (FAILED(hr = attributes_->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE))) return hr;
+        if (FAILED(hr = attributes_->SetUINT32(MF_DEVICESTREAM_STREAM_ID, kStreamId))) return hr;
+        if (FAILED(hr = attributes_->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, 1))) return hr;
+        if (FAILED(hr = attributes_->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, 1))) return hr; // Color frame source
+
+        ComPtr<IMFAttributes> descriptorAttributes;
+        if (FAILED(hr = descriptor_->GetAttributes(&descriptorAttributes))) return hr;
+        if (FAILED(hr = descriptorAttributes->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE))) return hr;
+        if (FAILED(hr = descriptorAttributes->SetUINT32(MF_DEVICESTREAM_STREAM_ID, kStreamId))) return hr;
+        if (FAILED(hr = descriptorAttributes->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, 1))) return hr;
+        if (FAILED(hr = descriptorAttributes->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, 1))) return hr;
+        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE GetEvent(DWORD flags, IMFMediaEvent** event) override {
@@ -85,6 +99,29 @@ public:
         *descriptor = nullptr;
         if (!descriptor_) return MF_E_SHUTDOWN;
         return descriptor_.CopyTo(descriptor);
+    }
+    HRESULT STDMETHODCALLTYPE SetStreamState(MF_STREAM_STATE state) override {
+        if (!events_) return MF_E_SHUTDOWN;
+        switch (state) {
+        case MF_STREAM_STATE_RUNNING:
+            running_ = true;
+            return S_OK;
+        case MF_STREAM_STATE_STOPPED:
+            running_ = false;
+            return S_OK;
+        case MF_STREAM_STATE_PAUSED:
+            if (!running_) return MF_E_INVALID_STATE_TRANSITION;
+            running_ = false;
+            return S_OK;
+        default:
+            return MF_E_INVALID_STATE_TRANSITION;
+        }
+    }
+    HRESULT STDMETHODCALLTYPE GetStreamState(MF_STREAM_STATE* state) override {
+        if (!state) return E_POINTER;
+        if (!events_) return MF_E_SHUTDOWN;
+        *state = running_ ? MF_STREAM_STATE_RUNNING : MF_STREAM_STATE_STOPPED;
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE RequestSample(IUnknown* token) override {
         if (!running_) return MF_E_INVALIDREQUEST;
@@ -122,7 +159,7 @@ public:
     HRESULT Start() {
         if (!events_) return MF_E_SHUTDOWN;
         running_ = true;
-        nextSampleTime_ = 0;
+        nextSampleTime_ = MFGetSystemTime();
         return QueueEvent(MEStreamStarted, GUID_NULL, S_OK, nullptr);
     }
     HRESULT Stop() {
@@ -134,6 +171,7 @@ public:
         running_ = false;
         parent_.Reset();
         descriptor_.Reset();
+        attributes_.Reset();
         if (events_) {
             events_->Shutdown();
             events_.Reset();
@@ -145,16 +183,30 @@ private:
     ComPtr<IMFMediaSource> parent_;
     ComPtr<IMFStreamDescriptor> descriptor_;
     ComPtr<IMFMediaEventQueue> events_;
+    ComPtr<IMFAttributes> attributes_;
     gemm::vcam::SharedFrame frameReader_;
     std::atomic<bool> running_{false};
     LONGLONG nextSampleTime_ = 0;
 };
 
 class GemVirtualCameraSource final :
-    public RuntimeClass<RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IMFMediaSource> {
+    public RuntimeClass<RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IMFMediaSourceEx> {
 public:
     HRESULT Initialize() {
         HRESULT hr = MFCreateEventQueue(&events_);
+        if (FAILED(hr)) return hr;
+        if (FAILED(hr = MFCreateAttributes(&sourceAttributes_, 8))) return hr;
+        ComPtr<IMFSensorProfileCollection> profiles;
+        ComPtr<IMFSensorProfile> profile;
+        if (SUCCEEDED(hr = MFCreateSensorProfileCollection(&profiles))) {
+            if (SUCCEEDED(hr = MFCreateSensorProfile(KSCAMERAPROFILE_Legacy, 0, nullptr, &profile))) {
+                if (SUCCEEDED(hr = profile->AddProfileFilter(kStreamId, L"((RES==;FRT<=30,1;SUT==))"))) {
+                    if (SUCCEEDED(hr = profiles->AddProfile(profile.Get()))) {
+                        sourceAttributes_->SetUnknown(MF_DEVICEMFT_SENSORPROFILE_COLLECTION, profiles.Get());
+                    }
+                }
+            }
+        }
         if (FAILED(hr)) return hr;
 
         ComPtr<IMFMediaType> type;
@@ -162,6 +214,7 @@ public:
         ComPtr<IMFStreamDescriptor> streamDescriptor;
         if (FAILED(hr = MFCreateStreamDescriptor(kStreamId, 1, type.GetAddressOf(), &streamDescriptor))) return hr;
         if (FAILED(hr = MFCreatePresentationDescriptor(1, streamDescriptor.GetAddressOf(), &presentation_))) return hr;
+        if (FAILED(hr = presentation_->SelectStream(0))) return hr;
 
         stream_ = Microsoft::WRL::Make<GemVirtualCameraStream>();
         if (!stream_) return E_OUTOFMEMORY;
@@ -185,6 +238,24 @@ public:
     HRESULT STDMETHODCALLTYPE QueueEvent(MediaEventType type, REFGUID extended, HRESULT status, const PROPVARIANT* value) override {
         if (!events_) return MF_E_SHUTDOWN;
         return events_->QueueEventParamVar(type, extended, status, value);
+    }
+    HRESULT STDMETHODCALLTYPE GetSourceAttributes(IMFAttributes** attributes) override {
+        if (!attributes) return E_POINTER;
+        *attributes = nullptr;
+        if (state_ == State::Shutdown || !sourceAttributes_) return MF_E_SHUTDOWN;
+        return sourceAttributes_.CopyTo(attributes);
+    }
+    HRESULT STDMETHODCALLTYPE GetStreamAttributes(DWORD streamId, IMFAttributes** attributes) override {
+        if (!attributes) return E_POINTER;
+        *attributes = nullptr;
+        if (state_ == State::Shutdown || !stream_) return MF_E_SHUTDOWN;
+        if (streamId != kStreamId) return MF_E_NOT_FOUND;
+        return stream_->GetAttributes(attributes);
+    }
+    HRESULT STDMETHODCALLTYPE SetD3DManager(IUnknown* manager) override {
+        (void)manager;
+        if (state_ == State::Shutdown) return MF_E_SHUTDOWN;
+        return E_NOTIMPL;
     }
     HRESULT STDMETHODCALLTYPE CreatePresentationDescriptor(IMFPresentationDescriptor** descriptor) override {
         if (!descriptor) return E_POINTER;
@@ -225,14 +296,32 @@ public:
         if (FAILED(hr = descriptor->GetStreamDescriptorByIndex(0, &selected, &selectedDescriptor))) return hr;
         if (!selected) return MF_E_INVALIDREQUEST;
 
-        if (FAILED(hr = stream_->Start())) return hr;
-        hr = events_->QueueEventParamVar(MESourceStarted, GUID_NULL, S_OK, startPosition);
-        if (SUCCEEDED(hr)) state_ = State::Started;
+        ComPtr<IMFMediaTypeHandler> typeHandler;
+        ComPtr<IMFMediaType> currentType;
+        if (FAILED(hr = selectedDescriptor->GetMediaTypeHandler(&typeHandler))) return hr;
+        if (FAILED(hr = typeHandler->GetCurrentMediaType(&currentType))) return hr;
+
+        if (FAILED(hr = events_->QueueEventParamUnk(
+            wasStarted_ ? MEUpdatedStream : MENewStream, GUID_NULL, S_OK, stream_.Get()))) return hr;
+        if (FAILED(hr = stream_->Start(currentType.Get()))) return hr;
+
+        PROPVARIANT startTime;
+        PropVariantInit(&startTime);
+        startTime.vt = VT_I8;
+        startTime.hVal.QuadPart = MFGetSystemTime();
+        hr = events_->QueueEventParamVar(MESourceStarted, GUID_NULL, S_OK, &startTime);
+        PropVariantClear(&startTime);
+        if (SUCCEEDED(hr)) {
+            state_ = State::Started;
+            wasStarted_ = true;
+        }
         return hr;
     }
     HRESULT STDMETHODCALLTYPE Stop() override {
         if (state_ == State::Shutdown) return MF_E_SHUTDOWN;
+        if (state_ != State::Started) return MF_E_INVALID_STATE_TRANSITION;
         if (stream_) stream_->Stop();
+        if (presentation_) presentation_->DeselectStream(0);
         state_ = State::Stopped;
         return QueueEvent(MESourceStopped, GUID_NULL, S_OK, nullptr);
     }
@@ -240,8 +329,10 @@ public:
 private:
     enum class State { Invalid, Stopped, Started, Shutdown };
     ComPtr<IMFMediaEventQueue> events_;
+    ComPtr<IMFAttributes> sourceAttributes_;
     ComPtr<IMFPresentationDescriptor> presentation_;
     ComPtr<GemVirtualCameraStream> stream_;
+    bool wasStarted_ = false;
     State state_ = State::Invalid;
 };
 
