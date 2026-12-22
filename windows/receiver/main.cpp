@@ -23,6 +23,10 @@
 #include <ks.h>
 #include <ksmedia.h>
 #include <wrl/client.h>
+#include <mfapi.h>
+#include <mfplat.h>
+#include <mfvirtualcamera.h>
+#include "../GemMirroring.VirtualCam/include/vcam_shared_frame.hpp"
 
 #include <algorithm>
 #include <array>
@@ -66,6 +70,99 @@ static uint64_t nowNs() {
 struct Item { bool isConfig = false; ss::VideoConfig cfg; std::vector<uint8_t> data; uint64_t sendNs = 0, recvNs = 0; bool key = false; };
 struct Nv12 { int w = 0, h = 0; std::vector<uint8_t> y, uv; };
 
+static bool publishVirtualCameraFrame(const Nv12& frame) {
+  if (!gVirtualCameraPublishing.load() || frame.w <= 0 || frame.h <= 0) return false;
+
+  const double scale = std::min(
+    double(gemm::vcam::kWidth) / double(frame.w),
+    double(gemm::vcam::kHeight) / double(frame.h));
+  int outputWidth = std::max(2, (int(std::floor(frame.w * scale)) & ~1));
+  int outputHeight = std::max(2, (int(std::floor(frame.h * scale)) & ~1));
+  outputWidth = std::min<int>(outputWidth, gemm::vcam::kWidth);
+  outputHeight = std::min<int>(outputHeight, gemm::vcam::kHeight);
+
+  static thread_local SwsContext* context = nullptr;
+  context = sws_getCachedContext(
+    context, frame.w, frame.h, AV_PIX_FMT_NV12,
+    outputWidth, outputHeight, AV_PIX_FMT_BGRA,
+    SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+  if (!context) return false;
+
+  static thread_local std::vector<uint8_t> canvas;
+  canvas.assign(gemm::vcam::kFrameBytes, 0);
+
+  const uint8_t* sourcePlanes[4] = { frame.y.data(), frame.uv.data(), nullptr, nullptr };
+  const int sourceStrides[4] = { frame.w, frame.w, 0, 0 };
+  const int offsetX = ((int(gemm::vcam::kWidth) - outputWidth) / 2) & ~1;
+  const int offsetY = ((int(gemm::vcam::kHeight) - outputHeight) / 2) & ~1;
+  uint8_t* destinationPlanes[4] = {
+    canvas.data() + size_t(offsetY) * gemm::vcam::kStride + size_t(offsetX) * 4,
+    nullptr, nullptr, nullptr
+  };
+  const int destinationStrides[4] = { int(gemm::vcam::kStride), 0, 0, 0 };
+
+  const int rows = sws_scale(context, sourcePlanes, sourceStrides, 0, frame.h,
+                             destinationPlanes, destinationStrides);
+  if (rows != outputHeight) return false;
+  return gVirtualCameraFrame.publish(canvas.data(), canvas.size());
+}
+
+static bool startVirtualCamera(HWND owner) {
+  if (!gIsSessionWorker) {
+    MessageBoxW(owner, L"Open a connected phone-session window first, then start the virtual camera from that window.",
+                L"Gem Mirroring Screen", MB_OK | MB_ICONINFORMATION);
+    return false;
+  }
+  if (gVirtualCamera) return true;
+
+  HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+  if (FAILED(hr)) {
+    MessageBoxA(owner, "Media Foundation could not start.", "Gem Mirroring Screen", MB_OK | MB_ICONERROR);
+    return false;
+  }
+  gMediaFoundationStarted = true;
+
+  static const wchar_t sourceId[] = L"{9B4F2C10-6D3E-4A81-B75A-2C8E4D1F90A1}";
+  hr = MFCreateVirtualCamera(
+    MFVirtualCameraType_SoftwareCameraSource,
+    MFVirtualCameraLifetime_Session,
+    MFVirtualCameraAccess_CurrentUser,
+    L"Gem Mirroring Screen",
+    sourceId,
+    nullptr,
+    0,
+    &gVirtualCamera
+  );
+  if (SUCCEEDED(hr)) hr = gVirtualCamera->Start(nullptr);
+
+  if (FAILED(hr)) {
+    gVirtualCamera.Reset();
+    gMediaFoundationStarted = false;
+    MFShutdown();
+    MessageBoxW(owner,
+      L"Could not start the Gem Mirroring Screen camera. First run Register-GemMirroringVirtualCamera.ps1 from the extracted package as Administrator, then restart ScreenShareReceiver. Also check Windows camera privacy settings.",
+      L"Gem Mirroring Screen", MB_OK | MB_ICONWARNING);
+    return false;
+  }
+
+  gVirtualCameraPublishing = true;
+  setStatus("Gem Mirroring Screen virtual camera is active for this phone session.");
+  return true;
+}
+
+static void stopVirtualCamera() {
+  gVirtualCameraPublishing = false;
+  if (gVirtualCamera) {
+    gVirtualCamera->Stop();
+    gVirtualCamera->Shutdown();
+    gVirtualCamera.Reset();
+  }
+  if (gMediaFoundationStarted) {
+    MFShutdown();
+    gMediaFoundationStarted = false;
+  }
+}
+
 static std::atomic<bool> gQuit{false};
 static std::mutex gSessionM;
 static std::mutex gWorkerM;
@@ -92,6 +189,11 @@ static std::atomic<uint64_t> sFrames{0}, sBytes{0}, sDropped{0}, sDecodeNsSum{0}
 static std::atomic<int> sW{0}, sH{0}, sCodec{0}, sStreamRot{0}, sHw{0}, sConnected{0}, sFps{0};
 static std::atomic<double> sOneWayMs{-1}, sRttMs{-1};
 static std::atomic<bool> gRecord{false};
+static std::atomic<bool> gVirtualCameraPublishing{false};
+static gemm::vcam::SharedFrame gVirtualCameraFrame;
+static Microsoft::WRL::ComPtr<IMFVirtualCamera> gVirtualCamera;
+static bool gMediaFoundationStarted = false;
+static bool gIsSessionWorker = false;
 static std::atomic<uint8_t> gTargetFps{60};
 static std::atomic<uint32_t> gTargetBitrateKbps{20000};
 static std::atomic<bool> gPreferHevc{false};
@@ -525,6 +627,7 @@ static void decoderThread() {
     if (dec.decode(it, out)) {
       sDecodeNsSum += nowNs() - t0; sDecodeCount++; sFrames++;
       { std::lock_guard<std::mutex> g(gFm); std::swap(gPending, out); gHavePending = true; }
+      publishVirtualCameraFrame(out);
       PostMessage(gWnd, WM_APP, 0, 0);
     }
   }
@@ -1558,7 +1661,8 @@ enum : UINT {
   IDM_HELP_OBS,
   IDM_AUDIO_MUTE,
   IDM_CONTROL_BLE_STATUS,
-  IDM_CONTROL_BLE_TOGGLE
+  IDM_CONTROL_BLE_TOGGLE,
+  IDM_VCAM_TOGGLE
 };
 
 static HMENU gMainMenu = nullptr;
@@ -1605,6 +1709,10 @@ static HMENU buildMainMenu() {
   AppendMenuW(codec, MF_STRING, IDM_CODEC_H264, L"Prefer H.264");
   AppendMenuW(codec, MF_STRING, IDM_CODEC_HEVC, L"Prefer H.265 / HEVC");
   AppendMenuW(root, MF_POPUP, (UINT_PTR)codec, L"&Codec");
+
+  HMENU virtualCamera = CreatePopupMenu();
+  AppendMenuW(virtualCamera, MF_STRING, IDM_VCAM_TOGGLE, L"Start / Stop Gem Mirroring Screen");
+  AppendMenuW(root, MF_POPUP, (UINT_PTR)virtualCamera, L"&Virtual Camera");
 
   HMENU audio = CreatePopupMenu();
   AppendMenuW(audio, MF_STRING, IDM_AUDIO_MUTE, L"Mute / Unmute phone app audio    A");
@@ -1674,6 +1782,14 @@ static void handleMenuCommand(HWND h, UINT command) {
     case IDM_AUDIO_MUTE:
       gAudioMuted = !gAudioMuted.load();
       CheckMenuItem(GetSubMenu(gMainMenu, 3), IDM_AUDIO_MUTE, MF_BYCOMMAND | (gAudioMuted ? MF_CHECKED : MF_UNCHECKED));
+      break;
+    case IDM_VCAM_TOGGLE:
+      if (gVirtualCamera) {
+        stopVirtualCamera();
+        setStatus("Gem Mirroring Screen virtual camera stopped.");
+      } else {
+        startVirtualCamera(h);
+      }
       break;
     case IDM_CONTROL_BLE_TOGGLE: {
       if (gBluetoothHid.active()) {
@@ -1829,6 +1945,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR commandLine, int) {
   SOCKET inheritedSocket = INVALID_SOCKET;
   std::string inheritedTransport;
   const bool workerMode = isSessionWorker(commandLine);
+  gIsSessionWorker = workerMode;
   if (workerMode && !readWorkerSocket(commandLine, inheritedSocket, inheritedTransport)) {
     MessageBoxA(nullptr, "Could not receive the phone network session.", "ScreenShare", MB_ICONERROR);
     return 2;
