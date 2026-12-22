@@ -313,8 +313,8 @@ class SampleHandler: RPBroadcastSampleHandler {
                     for index in 0..<sampleCount {
                         let value = max(-1.0, min(1.0, input[index]))
                         let scaled = value < 0
-                            ? value * Float(Int16.min * -1)
-                            : value * Float(Int16.max)
+                            ? value * 32768.0
+                            : value * 32767.0
                         output[index] = Int16(max(Float(Int16.min), min(Float(Int16.max), scaled.rounded())))
                     }
                 }
