@@ -79,6 +79,8 @@ static std::atomic<uint32_t> gTargetBitrateKbps{20000};
 static std::atomic<bool> gPreferHevc{false};
 static std::atomic<uint16_t> gMaxWidth{0};
 static std::atomic<uint16_t> gMaxHeight{0};
+static std::atomic<bool> gLowLatency{true};
+static std::atomic<size_t> gMaxQueueDepth{3};
 static std::string gStatus = "starting";
 static std::mutex gStatusM;
 static void setStatus(const std::string& s) { std::lock_guard<std::mutex> g(gStatusM); gStatus = s; }
@@ -655,7 +657,7 @@ static void handleConnection(SOCKET s, const char* transport) {
           Item it; it.data = std::move(v->data); it.sendNs = v->sendTimeNs; it.recvNs = rt; it.key = v->keyframe;
           {
             std::lock_guard<std::mutex> g(gQm);
-            if (gQ.size() > 6) { sDropped += gQ.size(); gQ.clear(); gNeedKey = true; gRequestKey = true; }  // fell behind: resync on next keyframe
+            if (gQ.size() > gMaxQueueDepth.load()) { sDropped += gQ.size(); gQ.clear(); gNeedKey = true; gRequestKey = true; }  // drop backlog and request keyframe
             gQ.push_back(std::move(it));
           }
           gQcv.notify_one();
@@ -936,6 +938,7 @@ enum : UINT {
   IDM_BITRATE_8,
   IDM_BITRATE_20,
   IDM_BITRATE_40,
+  IDM_LATENCY_TOGGLE,
   IDM_CODEC_H264,
   IDM_CODEC_HEVC,
   IDM_RES_NATIVE,
@@ -976,6 +979,8 @@ static HMENU buildMainMenu() {
   AppendMenuW(quality, MF_STRING, IDM_BITRATE_8, L"Bitrate: 8 Mbps");
   AppendMenuW(quality, MF_STRING, IDM_BITRATE_20, L"Bitrate: 20 Mbps");
   AppendMenuW(quality, MF_STRING, IDM_BITRATE_40, L"Bitrate: 40 Mbps");
+  AppendMenuW(quality, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(quality, MF_STRING | MF_CHECKED, IDM_LATENCY_TOGGLE, L"Low-latency mode    L");
   AppendMenuW(root, MF_POPUP, (UINT_PTR)quality, L"&Quality");
 
   HMENU resolution = CreatePopupMenu();
@@ -1024,6 +1029,13 @@ static void handleMenuCommand(HWND h, UINT command) {
     case IDM_BITRATE_8: gTargetBitrateKbps = 8000; setStatus("8 Mbps selected; restart the iPhone broadcast to apply."); break;
     case IDM_BITRATE_20: gTargetBitrateKbps = 20000; setStatus("20 Mbps selected; restart the iPhone broadcast to apply."); break;
     case IDM_BITRATE_40: gTargetBitrateKbps = 40000; setStatus("40 Mbps selected; restart the iPhone broadcast to apply."); break;
+    case IDM_LATENCY_TOGGLE:
+      gLowLatency = !gLowLatency.load();
+      gMaxQueueDepth = gLowLatency ? 3 : 8;
+      CheckMenuItem(GetSubMenu(gMainMenu, 2), IDM_LATENCY_TOGGLE,
+                    MF_BYCOMMAND | (gLowLatency ? MF_CHECKED : MF_UNCHECKED));
+      setStatus(gLowLatency ? "Low-latency mode enabled (3-frame receiver queue)." : "Smoothness mode enabled (8-frame receiver queue).");
+      break;
     case IDM_CODEC_H264: gPreferHevc = false; setStatus("H.264 preferred; restart the iPhone broadcast to apply."); break;
     case IDM_CODEC_HEVC: gPreferHevc = true; setStatus("HEVC preferred; H.264 fallback if unavailable. Restart the broadcast to apply."); break;
     case IDM_RES_NATIVE: gMaxWidth = 0; gMaxHeight = 0; setStatus("Native resolution selected. Restart the iPhone broadcast to apply."); break;
@@ -1043,6 +1055,7 @@ static void handleMenuCommand(HWND h, UINT command) {
         L"F9: start / stop recording\\n"
         L"H: show / hide this control bar\\n"
         L"A: mute / unmute phone app audio\\n"
+        L"L: toggle low-latency / smoothness queue mode\\n"
         L"Quality, resolution and codec choices apply to the next connection",
         L"Gem Mirroring controls", MB_OK | MB_ICONINFORMATION);
       break;
@@ -1094,11 +1107,11 @@ static void updateTitle(HWND h) {
   if (sConnected) {
     uint64_t dc = sDecodeCount.load(); double dms = dc ? double(sDecodeNsSum.load()) / double(dc) / 1e6 : 0;
     double ow = sOneWayMs.load();
-    snprintf(b, sizeof b, "ScreenShare | %dx%d %s %s | %.1f fps | %.1f Mbps | cap %u FPS / %u Mbps | decode %.1f ms | net~%s ms | dropped %llu%s | audio %s",
+    snprintf(b, sizeof b, "ScreenShare | %dx%d %s %s | %.1f fps | %.1f Mbps | cap %u FPS / %u Mbps | %s | decode %.1f ms | net~%s ms | dropped %llu%s | audio %s",
              sW.load(), sH.load(), sCodec.load() == 1 ? "H.264" : "HEVC", sHw ? "HW(D3D11VA)" : "SW", fps, mbps,
-             unsigned(gTargetFps.load()), unsigned(gTargetBitrateKbps.load() / 1000), dms,
-             ow >= 0 ? std::to_string(ow).substr(0, 5).c_str() : "?", (unsigned long long)sDropped.load(), gRecord ? " | REC" : "",
-             gAudioConfigured ? (gAudioMuted ? "MUTED" : "ON") : "OFF");
+             unsigned(gTargetFps.load()), unsigned(gTargetBitrateKbps.load() / 1000), gLowLatency ? "LOW-LATENCY" : "SMOOTH",
+             dms, ow >= 0 ? std::to_string(ow).substr(0, 5).c_str() : "?", (unsigned long long)sDropped.load(),
+             gRecord ? " | REC" : "", gAudioConfigured ? (gAudioMuted ? "MUTED" : "ON") : "OFF");
   } else { std::lock_guard<std::mutex> g(gStatusM); snprintf(b, sizeof b, "ScreenShare | %s", gStatus.c_str()); }
   SetWindowTextA(h, b);
 }
@@ -1119,6 +1132,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       else if (w == 'T') { gTop = !gTop; SetWindowPos(h, gTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); }
       else if (w == 'H') setControlsVisible(h, !gControlsVisible);
       else if (w == 'A') gAudioMuted = !gAudioMuted.load();
+      else if (w == 'L') { gLowLatency = !gLowLatency.load(); gMaxQueueDepth = gLowLatency ? 3 : 8; }
       else if (w == VK_F9) gRecord = !gRecord.load();
       renderNow(); return 0;
     case WM_DESTROY: gQuit = true; PostQuitMessage(0); return 0;
