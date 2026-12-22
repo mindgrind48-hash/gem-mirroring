@@ -31,6 +31,8 @@
     <array>
         <string>screen-capture</string>
     </array>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>Gem Mirroring captures your iPhone screen only after you choose Entire Screen in the system sharing picker.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Gem Mirroring streams your iPhone display to your Windows PC over your local Wi-Fi network.</string>
 </dict>

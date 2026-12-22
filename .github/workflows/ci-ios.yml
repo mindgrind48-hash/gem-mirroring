@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build-and-test-ios:
     name: Build and Test iOS 27 (Simulator + Unsigned IPA)
-    runs-on: macos-26-intel
+    runs-on: xcode-27
     timeout-minutes: 40
     steps:
       - name: Checkout repository
