@@ -20,16 +20,23 @@ targets:
     platform: iOS
     sources:
       - path: GemMirroring
+        excludes:
+          - "Info.plist"
+          - "*.entitlements"
       - path: PhoneCameraStudio
-    info:
-      path: GemMirroring/Info.plist
-    entitlements:
-      path: GemMirroring/GemMirroring.entitlements    dependencies:
+    dependencies:
       - package: GemMirroringProtocol
       - target: BroadcastUploadExtension
+        embed: true
+    scheme:
+      testTargets:
+        - GemMirroringTests
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app
+        INFOPLIST_FILE: GemMirroring/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: GemMirroring/GemMirroring.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
 
   BroadcastUploadExtension:
@@ -37,22 +44,35 @@ targets:
     platform: iOS
     sources:
       - path: BroadcastUploadExtension
-    info:
-      path: BroadcastUploadExtension/Info.plist
-    entitlements:
-      path: BroadcastUploadExtension/BroadcastUploadExtension.entitlements
+        excludes:
+          - "Info.plist"
+          - "*.entitlements"
     dependencies:
       - package: GemMirroringProtocol
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app.BroadcastUploadExtension
+        INFOPLIST_FILE: BroadcastUploadExtension/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: BroadcastUploadExtension/BroadcastUploadExtension.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
         TARGETED_DEVICE_FAMILY: "1,2"
 
   GemMirroringTests:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - path: Shared/Tests/GemMirroringProtocolTests
+      - path: Tests
     dependencies:
       - target: GemMirroring
       - package: GemMirroringProtocol
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gemmirroring.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"

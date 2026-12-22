@@ -9,31 +9,214 @@ on:
     paths:
       - "ios/**"
       - ".github/workflows/ci-ios.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-ios-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test-ios:
-    runs-on: macos-15
+    name: Build and Test iOS (Simulator)
+    runs-on: macos-26-intel
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run Swift Package protocol tests
-        working-directory: ios/Shared
-        run: swift test --enable-test-discovery
+      - name: Inspect macOS runner and Xcode toolchain
+        run: |
+          set -euo pipefail
+          echo "Host architecture: $(uname -m)"
+          sw_vers
+          xcode-select -p
+          xcodebuild -version
+          xcodebuild -showsdks
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
 
-      - name: Generate Xcode project
-        working-directory: ios
-        run: xcodegen generate
+      - name: Run Swift Package protocol unit tests
+        working-directory: ios/Shared
+        run: |
+          set -euo pipefail
+          swift test
 
-      - name: Build iOS targets (unsigned CI check)
+      - name: Generate Xcode project with XcodeGen
         working-directory: ios
         run: |
-          xcodebuild build \
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+
+      - name: Verify XcodeGen did not overwrite tracked plists or entitlements
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- \
+            GemMirroring/Info.plist \
+            GemMirroring/GemMirroring.entitlements \
+            BroadcastUploadExtension/Info.plist \
+            BroadcastUploadExtension/BroadcastUploadExtension.entitlements
+
+      - name: Select an available iPhone Simulator
+        id: select-simulator
+        run: |
+          set -euo pipefail
+          SIM_INFO="$(python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          import sys
+
+          raw = subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "--json"],
+              text=True,
+          )
+          data = json.loads(raw)
+          ios_runtimes = []
+          for runtime_id, devices in data.get("devices", {}).items():
+              match = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$", runtime_id)
+              if not match:
+                  continue
+              version = tuple(int(part) for part in match.groups() if part is not None)
+              iphones = [
+                  device for device in devices
+                  if device.get("isAvailable") and "iPhone" in device.get("name", "")
+              ]
+              if iphones:
+                  ios_runtimes.append((version, runtime_id, iphones))
+
+          if not ios_runtimes:
+              print("ERROR: No available iPhone Simulator runtime found.", file=sys.stderr)
+              sys.exit(1)
+
+          ios_runtimes.sort(key=lambda item: item[0], reverse=True)
+          _, runtime_id, iphones = ios_runtimes[0]
+          preferred = next(
+              (device for device in iphones
+               if "Pro" not in device["name"] and "Air" not in device["name"]),
+              iphones[0],
+          )
+          udid = preferred["udid"]
+          name = preferred["name"]
+          print(f"{udid}|{name}|{runtime_id}")
+          PY
+          )"
+
+          SIM_UDID="${SIM_INFO%%|*}"
+          REST="${SIM_INFO#*|}"
+          SIM_NAME="${REST%%|*}"
+          SIM_RUNTIME="${REST#*|}"
+
+          echo "Selected Simulator: ${SIM_NAME} (${SIM_UDID}) on ${SIM_RUNTIME}"
+          echo "udid=${SIM_UDID}" >> "$GITHUB_OUTPUT"
+          echo "name=${SIM_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build iOS Simulator targets (unsigned)
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild build-for-testing \
             -project GemMirroring.xcodeproj \
             -scheme GemMirroring \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination "platform=iOS Simulator,id=${{ steps.select-simulator.outputs.udid }}" \
             -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Verify embedded Broadcast Upload Extension metadata
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          APP_PATH="build/DerivedData/Build/Products/Debug-iphonesimulator/GemMirroring.app"
+          EXT_PATH="$APP_PATH/PlugIns/BroadcastUploadExtension.appex"
+          APP_PLIST="$APP_PATH/Info.plist"
+          EXT_PLIST="$EXT_PATH/Info.plist"
+
+          test -d "$APP_PATH" || { echo "ERROR: app product missing: $APP_PATH"; exit 1; }
+          test -d "$EXT_PATH" || { echo "ERROR: extension is not embedded at $EXT_PATH"; find "$APP_PATH" -maxdepth 4 -print; exit 1; }
+          test -f "$APP_PLIST" && test -f "$EXT_PLIST"
+          plutil -lint "$APP_PLIST" "$EXT_PLIST"
+
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$EXT_PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST"
+          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPrincipalClass' "$EXT_PLIST"
+
+          APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PLIST")"
+          EXT_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PLIST")"
+          EXT_TYPE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$EXT_PLIST")"
+          EXT_POINT="$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PLIST")"
+          test "$APP_ID" = "com.gemmirroring.app"
+          test "$EXT_ID" = "com.gemmirroring.app.BroadcastUploadExtension"
+          test "$EXT_TYPE" = "XPC!"
+          test "$EXT_POINT" = "com.apple.broadcast-services-upload"
+
+      - name: Run XCTest on iPhone Simulator
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild test-without-building \
+            -project GemMirroring.xcodeproj \
+            -scheme GemMirroring \
+            -destination "platform=iOS Simulator,id=${{ steps.select-simulator.outputs.udid }}" \
+            -configuration Debug \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Archive unsigned iOS device app
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project GemMirroring.xcodeproj \
+            -scheme GemMirroring \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            -archivePath build/GemMirroring-unsigned.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package and verify unsigned IPA
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          APP_PATH="build/GemMirroring-unsigned.xcarchive/Products/Applications/GemMirroring.app"
+          EXT_PATH="$APP_PATH/PlugIns/BroadcastUploadExtension.appex"
+          test -d "$APP_PATH"
+          test -d "$EXT_PATH"
+          plutil -lint "$APP_PATH/Info.plist" "$EXT_PATH/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")" = "com.gemmirroring.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT_PATH/Info.plist")" = "com.gemmirroring.app.BroadcastUploadExtension"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT_PATH/Info.plist")" = "com.apple.broadcast-services-upload"
+          rm -rf build/ipa-staging
+          mkdir -p build/ipa-staging/Payload
+          ditto "$APP_PATH" build/ipa-staging/Payload/GemMirroring.app
+          cd build/ipa-staging
+          ditto -c -k --sequesterRsrc --keepParent Payload ../GemMirroring-unsigned.ipa
+          cd ..
+          test -s GemMirroring-unsigned.ipa
+          unzip -l GemMirroring-unsigned.ipa | grep -F "Payload/GemMirroring.app/PlugIns/BroadcastUploadExtension.appex/Info.plist"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GemMirroring-unsigned-IPA
+          path: ios/build/GemMirroring-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
