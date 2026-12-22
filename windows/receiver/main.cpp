@@ -398,6 +398,77 @@ struct Renderer {
 static Renderer gR; static bool gFull = false, gTop = false; static WINDOWPLACEMENT gPrev{sizeof(WINDOWPLACEMENT)};
 static uint64_t gLastFrames = 0, gLastBytes = 0, gLastT = 0;
 
+enum : UINT {
+  IDM_VIEW_SCALE = 41001,
+  IDM_VIEW_ROTATE,
+  IDM_VIEW_ZOOM_IN,
+  IDM_VIEW_ZOOM_OUT,
+  IDM_VIEW_RESET,
+  IDM_VIEW_FULLSCREEN,
+  IDM_VIEW_HIDE_CONTROLS,
+  IDM_RECORD_TOGGLE,
+  IDM_HELP_SHORTCUTS
+};
+
+static HMENU gMainMenu = nullptr;
+static bool gControlsVisible = true;
+
+static HMENU buildMainMenu() {
+  HMENU root = CreateMenu();
+  HMENU view = CreatePopupMenu();
+  AppendMenuW(view, MF_STRING, IDM_VIEW_SCALE, L"Scale mode (Fit / Stretch / Crop / Original)    M");
+  AppendMenuW(view, MF_STRING, IDM_VIEW_ROTATE, L"Rotate 90 degrees    R");
+  AppendMenuW(view, MF_STRING, IDM_VIEW_ZOOM_IN, L"Zoom in");
+  AppendMenuW(view, MF_STRING, IDM_VIEW_ZOOM_OUT, L"Zoom out");
+  AppendMenuW(view, MF_STRING, IDM_VIEW_RESET, L"Reset view    0");
+  AppendMenuW(view, MF_STRING, IDM_VIEW_FULLSCREEN, L"Toggle fullscreen    F11");
+  AppendMenuW(view, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(view, MF_STRING, IDM_VIEW_HIDE_CONTROLS, L"Hide control bar    H");
+  AppendMenuW(root, MF_POPUP, (UINT_PTR)view, L"&View");
+
+  HMENU recording = CreatePopupMenu();
+  AppendMenuW(recording, MF_STRING, IDM_RECORD_TOGGLE, L"Start / Stop recording    F9");
+  AppendMenuW(root, MF_POPUP, (UINT_PTR)recording, L"&Recording");
+
+  HMENU help = CreatePopupMenu();
+  AppendMenuW(help, MF_STRING, IDM_HELP_SHORTCUTS, L"Keyboard shortcuts");
+  AppendMenuW(root, MF_POPUP, (UINT_PTR)help, L"&Help");
+  return root;
+}
+
+static void setControlsVisible(HWND h, bool visible) {
+  gControlsVisible = visible;
+  SetMenu(h, visible ? gMainMenu : nullptr);
+  DrawMenuBar(h);
+}
+
+static void handleMenuCommand(HWND h, UINT command) {
+  switch (command) {
+    case IDM_VIEW_SCALE: gR.mode = (gR.mode + 1) & 3; break;
+    case IDM_VIEW_ROTATE: gR.userRot = (gR.userRot + 1) & 3; break;
+    case IDM_VIEW_ZOOM_IN: gR.zoom = std::clamp(gR.zoom * 1.1f, 0.2f, 8.f); break;
+    case IDM_VIEW_ZOOM_OUT: gR.zoom = std::clamp(gR.zoom / 1.1f, 0.2f, 8.f); break;
+    case IDM_VIEW_RESET: gR.zoom = 1.f; gR.userRot = 0; gR.mode = 0; break;
+    case IDM_VIEW_FULLSCREEN: toggleFullscreen(h); break;
+    case IDM_VIEW_HIDE_CONTROLS: setControlsVisible(h, false); break;
+    case IDM_RECORD_TOGGLE: gRecord = !gRecord.load(); break;
+    case IDM_HELP_SHORTCUTS:
+      MessageBoxW(h,
+        L"M: cycle Fit / Stretch / Crop / Original\\n"
+        L"R: rotate 90 degrees\\n"
+        L"Mouse wheel: zoom\\n"
+        L"0: reset view\\n"
+        L"F11 or Enter: fullscreen\\n"
+        L"Esc: leave fullscreen\\n"
+        L"T: always on top\\n"
+        L"F9: start / stop recording\\n"
+        L"H: show / hide this control bar",
+        L"Gem Mirroring controls", MB_OK | MB_ICONINFORMATION);
+      break;
+  }
+  renderNow();
+}
+
 static void toggleFullscreen(HWND h) {
   if (!gFull) {
     GetWindowPlacement(h, &gPrev); MONITORINFO mi{sizeof mi}; GetMonitorInfo(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
@@ -439,6 +510,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_SIZE: if (w != SIZE_MINIMIZED) { gR.resize(LOWORD(l), HIWORD(l)); renderNow(); } return 0;
     case WM_APP: case WM_PAINT: { renderNow(); ValidateRect(h, nullptr); return 0; }
     case WM_TIMER: updateTitle(h); return 0;
+    case WM_COMMAND: handleMenuCommand(h, LOWORD(w)); return 0;
     case WM_MOUSEWHEEL: { short d = GET_WHEEL_DELTA_WPARAM(w); gR.zoom = std::clamp(gR.zoom * (d > 0 ? 1.1f : 1 / 1.1f), 0.2f, 8.f); renderNow(); return 0; }
     case WM_KEYDOWN:
       if (w == VK_F11 || w == VK_RETURN) toggleFullscreen(h);
@@ -447,6 +519,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
       else if (w == 'R') gR.userRot = (gR.userRot + 1) & 3;
       else if (w == '0') { gR.zoom = 1; gR.userRot = 0; gR.mode = 0; }
       else if (w == 'T') { gTop = !gTop; SetWindowPos(h, gTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); }
+      else if (w == 'H') setControlsVisible(h, !gControlsVisible);
       else if (w == VK_F9) gRecord = !gRecord.load();
       renderNow(); return 0;
     case WM_DESTROY: gQuit = true; PostQuitMessage(0); return 0;
@@ -457,7 +530,9 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int) {
   WNDCLASSA wc{}; wc.lpfnWndProc = wndProc; wc.hInstance = hi; wc.lpszClassName = "SSRecv"; wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
   RegisterClassA(&wc);
+  gMainMenu = buildMainMenu();
   gWnd = CreateWindowA("SSRecv", "ScreenShare", WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 1000, 700, nullptr, nullptr, hi, nullptr);
+  if (gWnd) setControlsVisible(gWnd, true);
   if (!gR.init(gWnd)) { MessageBoxA(nullptr, "Direct3D 11 initialisation failed.", "ScreenShare", MB_ICONERROR); return 1; }
   SetTimer(gWnd, 1, 500, nullptr);
   gLastT = nowNs();
